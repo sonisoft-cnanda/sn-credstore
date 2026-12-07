@@ -603,6 +603,9 @@ export function installKeyChainShim(overrides: Partial<ResolvedConfig> = {}): Sh
         patchedFiles,
         uninstall: () => {
             moduleInternals._load = originalLoad;
+            // Modules already patched stay patched, and new ones load natively, so
+            // ownership is no longer this process-wide fact.
+            delete (globalThis as Record<symbol, unknown>)[ACTIVE_SYMBOL];
         },
     };
 }

@@ -38,21 +38,10 @@ export SN_SDK_CREDENTIALS_DIR="$sandbox/now-sdk"
 export SN_SDK_KEY_SOURCE=env
 SN_SDK_ENCRYPTION_KEY="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64'))")"
 export SN_SDK_ENCRYPTION_KEY
-# `doctor` reads the legacy keyring entry; checking the sandbox must not prompt the
-# developer's wallet, so it runs against a @napi-rs/keyring that refuses every entry.
-keyring_stub="$sandbox/keyring-stub.cjs"
-cat >"$keyring_stub" <<'STUB'
-'use strict';
-const Module = require('node:module');
-const load = Module._load;
-Module._load = function (request, ...rest) {
-    if (request === '@napi-rs/keyring') {
-        const refuse = () => { throw new Error('OS keyring unavailable (QA stub)'); };
-        return { Entry: class { constructor() { refuse(); } }, AsyncEntry: class { constructor() { refuse(); } } };
-    }
-    return load.call(this, request, ...rest);
-};
-STUB
+# Every step that runs SDK code sees a @napi-rs/keyring that refuses every entry:
+# checking the sandbox or running a candidate must never prompt or read the
+# developer's wallet (see scripts/keyring-refuse.cjs).
+keyring_stub="$PWD/scripts/keyring-refuse.cjs"
 
 step() { # step <name> <command...>
     local name="$1"
@@ -96,8 +85,8 @@ else
         else
             printf 'headless-ladder-%s\tfail\t0\tkeyctl not installed (install keyutils, or set QA_ALLOW_NO_KEYCTL=1)\n' "$version" >>"$results"
         fi
-        SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "oauth-refresh-$version" node scripts/verify-oauth-refresh.mjs
-        SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "auth-contention-$version" node scripts/verify-auth-contention.mjs
+        NODE_OPTIONS="--require $keyring_stub" SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "oauth-refresh-$version" node scripts/verify-oauth-refresh.mjs
+        NODE_OPTIONS="--require $keyring_stub" SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "auth-contention-$version" node scripts/verify-auth-contention.mjs
         rm -rf "$prefix"
     done
 fi

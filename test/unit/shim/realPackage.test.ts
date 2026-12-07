@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { loadConfig } from '../../../src/config.js';
@@ -61,6 +61,10 @@ function sandboxEnv(blobPath: string, sdkCredentialsDir: string, keyringGuard: s
         SN_SDK_KEY_SOURCE: 'env',
         SN_SDK_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
         NODE_OPTIONS: `--require ${keyringGuard}`,
+        // Were SN_CRED_STORE_PATH ever ignored, the fallback store and config resolve
+        // here too, not in the developer's own state and config directories.
+        XDG_CONFIG_HOME: join(dirname(blobPath), 'xdg-config'),
+        XDG_STATE_HOME: join(dirname(blobPath), 'xdg-state'),
     };
     // The SDK deliberately makes removeCredentials a no-op under test. These are
     // fresh real-package integration processes, not mocked SDK units, so exercise
@@ -330,7 +334,8 @@ describe('published sdk-cli compatibility', () => {
         // 4. The SDK's copy is byte-for-byte untouched, and the cleanup advice says
         //    what `now-sdk auth --delete all` takes with it.
         expect(await readFile(encrypted)).toEqual(before);
-        expect(imported.stdout).toContain('removes it together with its key and the OS keyring copy');
+        expect(imported.stdout).toContain('`SN_CRED_STORE_DISABLE=1 now-sdk auth --delete all`');
+        expect(imported.stdout).toContain('it would delete this store instead');
     }, 600_000);
 
     it(`recovers an unreadable store with a pending update through sdk-cli ${NEWEST_SDK}'s removeCredentials('all')`, async () => {
@@ -384,7 +389,7 @@ describe('published sdk-cli compatibility', () => {
         const imported = await importKeyring();
         expect(`${imported.stdout}\n${imported.stderr}`).not.toMatch(/fabricated/);
         expect(imported.stdout).toContain('Leave it in place');
-        expect(imported.stdout).not.toContain('removes it together');
+        expect(imported.stdout).not.toContain('To remove it');
         const config = { ...loadConfig(), store: 'file' as const, disabled: false, blobPath };
         expect((await listAliases(config)).aliases.map((a) => a.alias)).toEqual(Object.keys(ONE_ALIAS));
     }, 120_000);

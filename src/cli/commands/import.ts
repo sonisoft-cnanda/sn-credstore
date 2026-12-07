@@ -44,8 +44,9 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
     const from = flagValue(argv, '--from');
     const fromStdin = hasFlag(argv, '--stdin');
 
-    if (!fromStdin && from !== 'keyring' && from !== 'now-sdk') {
-        process.stderr.write('sn-credstore import: specify --from now-sdk, --from keyring, or --stdin\n');
+    // Exactly one source: the cleanup advice below describes the store that was read.
+    if (fromStdin ? from !== undefined : from !== 'keyring' && from !== 'now-sdk') {
+        process.stderr.write('sn-credstore import: specify one of --from now-sdk, --from keyring, or --stdin\n');
         return 2;
     }
 
@@ -125,21 +126,26 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
 /**
  * What to say about the copy an import left behind.
  *
- * `now-sdk auth --delete all` is the only removal now-sdk offers, and from 4.14
- * it deletes credentials.enc, its key AND the legacy keyring entry together. The
- * key is one keyring entry shared by every SN_SDK_CREDENTIALS_DIR, so an empty
- * directory here does not prove nothing else depends on it. After a keyring
- * import it is therefore never recommended, only warned about.
+ * `now-sdk auth --delete all` is the only removal now-sdk offers. From 4.14 it
+ * deletes the selected credentials.enc, the keyring encryption key AND the legacy
+ * keyring entry together. That key is one entry shared by every
+ * SN_SDK_CREDENTIALS_DIR, so an empty directory here does not prove nothing else
+ * depends on it: after a keyring import the command is never recommended, only
+ * warned about. And wherever the shim is installed (now-sdk-x, the preload in
+ * NODE_OPTIONS, a `now-sdk` alias) the same command deletes THIS store, so the
+ * advice spells out the shim's off switch.
  */
 export function cleanupAdvice(from: 'keyring' | 'now-sdk', sdkStore: Pick<NowSdkFileSource, 'exists' | 'path'>): string {
     if (from === 'now-sdk') {
         return 'The now-sdk store was left intact as a rollback path; a bare `now-sdk` (without now-sdk-x) keeps using it.\n' +
-            '`now-sdk auth --delete all` removes it together with its key and the OS keyring copy: run it only once ' +
-            'nothing on this host needs now-sdk\'s own credentials.\n';
+            'To remove it once nothing on this host needs now-sdk\'s own credentials, run ' +
+            '`SN_CRED_STORE_DISABLE=1 now-sdk auth --delete all`. It deletes that file, the OS keyring copy and the ' +
+            'keyring encryption key (a key you supply in SN_SDK_ENCRYPTION_KEY is yours to discard). Never run it ' +
+            'with sn-credstore active (now-sdk-x, or its preload in NODE_OPTIONS): it would delete this store instead.\n';
     }
     return 'The OS keyring copy was left intact as a rollback path; a bare `now-sdk` 4.13 or older keeps using it.\n' +
-        'Leave it in place: with now-sdk 4.14 or newer, `now-sdk auth --delete all` also deletes the encrypted ' +
-        'credentials file and its key' +
+        'Leave it in place: with now-sdk 4.14 or newer, `now-sdk auth --delete all` also deletes the selected ' +
+        'encrypted credentials file and the keyring encryption key' +
         (sdkStore.exists()
             ? `, and ${sdkStore.path} holds credentials this import did not copy. Import those with: ` +
               'sn-credstore import --from now-sdk\n'

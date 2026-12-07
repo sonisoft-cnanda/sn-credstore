@@ -8,21 +8,9 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-# `doctor` reads the legacy keyring entry; verifying the sandbox must not prompt the
-# developer's wallet, so it runs against a @napi-rs/keyring that refuses every entry.
-keyring_stub="$work/keyring-stub.cjs"
-cat >"$keyring_stub" <<'STUB'
-'use strict';
-const Module = require('node:module');
-const load = Module._load;
-Module._load = function (request, ...rest) {
-    if (request === '@napi-rs/keyring') {
-        const refuse = () => { throw new Error('OS keyring unavailable (QA stub)'); };
-        return { Entry: class { constructor() { refuse(); } }, AsyncEntry: class { constructor() { refuse(); } } };
-    }
-    return load.call(this, request, ...rest);
-};
-STUB
+# Every child that runs SDK code sees a @napi-rs/keyring that refuses every entry
+# (see scripts/keyring-refuse.cjs), so the ladder never prompts or reads the wallet.
+keyring_stub="$(cd "$(dirname "$0")" && pwd)/keyring-refuse.cjs"
 fixture_alias='nex108fixture'
 
 for version in "$@"; do

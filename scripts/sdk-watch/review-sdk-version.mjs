@@ -106,7 +106,8 @@ try {
     const candFiles = new Set(walk(join(cand, 'dist/auth')).filter((f) => !f.endsWith('.map')));
     const authChanges = [];
     for (const f of [...new Set([...baseFiles, ...candFiles])].sort()) {
-        const rel = `dist/auth/${f}`;
+        // walk() returns native separators; compare in the POSIX spelling SEAMS uses.
+        const rel = `dist/auth/${f.replaceAll('\\', '/')}`;
         if (SEAMS.includes(rel)) continue;
         const inBase = baseFiles.has(f);
         const inCand = candFiles.has(f);

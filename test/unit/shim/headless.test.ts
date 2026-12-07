@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { execFileSync, execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -155,7 +155,8 @@ const Module = require('node:module');
 const load = Module._load;
 Module._load = function (request, ...rest) {
     if (request === '@napi-rs/keyring') {
-        const refuse = () => { throw new Error('OS keyring unavailable (test stub)'); };
+        // Recorded on stderr, so a test can tell an attempt from a store that never looked.
+        const refuse = () => { process.stderr.write('KEYRING_ENTRY_OPENED\\n'); throw new Error('OS keyring unavailable (test stub)'); };
         return { Entry: class { constructor() { refuse(); } }, AsyncEntry: class { constructor() { refuse(); } } };
     }
     return load.call(this, request, ...rest);
@@ -232,14 +233,19 @@ describe('headless session', () => {
 
     it('does not fall back to the OS keyring when the store is unreadable', async () => {
         // Silent fallback is the dangerous case: the SDK would then see null and
-        // its next write would wipe the store.
+        // its next write would wipe the store. A directory at the store path cannot
+        // be read by anyone, root included.
+        const unreadable = join(dir, 'unreadable.json');
+        await mkdir(unreadable, { recursive: true });
         const out = await runHeadless(
             process.execPath,
             [join(pkgRoot, 'bin', 'sn-credstore.js'), 'list'],
-            headlessEnv({ SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: join(dir, 'does-not-exist.json') }),
+            headlessEnv({ SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: unreadable }),
         );
-        expect(out).toMatch(/No credentials stored/);
+        expect(out).toMatch(/could not read/i);
+        expect(out).not.toMatch(/No credentials stored/);
         expect(out).not.toContain('headlessfixture');
+        expect(out).not.toContain('KEYRING_ENTRY_OPENED');
     });
 
     (hasNowSdk ? it : it.skip)(

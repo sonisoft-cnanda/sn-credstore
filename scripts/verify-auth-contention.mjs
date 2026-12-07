@@ -20,6 +20,9 @@ const env = { ...process.env, SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: blobPat
     SN_SDK_CREDENTIALS_DIR: sdkCredentialsDir, SN_SDK_KEY_SOURCE: 'env', SN_SDK_ENCRYPTION_KEY: randomBytes(32).toString('base64') };
 for (const key of ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'NODE_ENV',
     'SN_SDK_SESSION_TOKEN', 'SN_SDK_SESSION_BEARER_TOKEN', 'SN_SDK_NODE_ENV', 'SN_CRED_STORE_DISABLE']) delete env[key];
+// SDK children never reach the real keyring: 4.14.0 ignores the env key above, and
+// the login's kernel keyring is reachable without D-Bus. Replaced, not appended to.
+env.NODE_OPTIONS = `--require ${join(root, 'scripts', 'keyring-refuse.cjs')}`;
 assert.equal((await listAliases({ store: 'file', blobPath, systemdKey: 'host', allowPlaintext: true, lockTimeoutMs: 60000, disabled: false })).path, blobPath);
 let refreshes = 0;
 let releaseRefresh;
