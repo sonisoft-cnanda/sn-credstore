@@ -91,34 +91,26 @@ when now-sdk's encryption key is in the OS keyring: that key is shared by every
 
 The SDK's copy is **left intact** as a rollback path, and nothing here removes it.
 
-#### Removing now-sdk's copy
+#### now-sdk's own copy
 
-now-sdk's only removal is `now-sdk auth --delete all`, and it is easy to aim at the
-wrong copy. Only once nothing on the host needs now-sdk's own credentials — and
-never as cleanup after `--from keyring` while a `credentials.enc` exists, which that
-import did not copy:
+Leave it in place: a bare `now-sdk` (without `now-sdk-x`) keeps using it, and
+sn-credstore never modifies or deletes it. Do not remove it with
+`now-sdk auth --delete all`, and decline if now-sdk ever offers to reset its stored
+credentials:
 
-1. **Turn the shim off for that command:** `SN_CRED_STORE_DISABLE=1`. Wherever the
-   shim is installed (`now-sdk-x`, the preload in `NODE_OPTIONS`, a `now-sdk` alias)
-   the command otherwise deletes the sn-credstore store.
-2. **Name the same directory the same way:** use exactly the `SN_SDK_CREDENTIALS_DIR`
-   value the import ran with (unset, if it used the default `~/.now-sdk`), from the
-   same working directory if that value is relative. now-sdk then resolves the file
-   the import printed (`Reading now-sdk 4.14+ store (<path>, …)`). Do not re-type it
-   in another spelling: now-sdk reads every `\` as `/` and collapses a leading `//`,
-   so a rewritten path can name a different directory. If you cannot reproduce the
-   value, delete that one file yourself instead.
-3. **Check the version:** `now-sdk --version` must be 4.14 or newer. An older
-   now-sdk deletes only the keyring entry and leaves `credentials.enc` and its key.
-4. **Check the target first:** with the same variables, `now-sdk auth --list` must
-   list the aliases the import reported. If it lists others, or none, stop: the
-   delete would reach a different file.
-5. **Check the result yourself.** From 4.14 the command deletes that
-   `credentials.enc`, the keyring encryption key and the old keyring entry, but it
-   reports success even when a keyring deletion failed (a locked wallet fails
-   silently). Any other `credentials.enc` (another `SN_SDK_CREDENTIALS_DIR`) stays
-   on disk: delete it yourself rather than counting on the key's removal. A key you
-   supply in `SN_SDK_ENCRYPTION_KEY` is never deleted.
+- Wherever the shim is installed (`now-sdk-x`, the preload in `NODE_OPTIONS`, a
+  `now-sdk` alias), `auth --delete all` resets the sn-credstore store instead.
+- Without the shim, from 4.14, the delete and the reset both remove the selected
+  `credentials.enc`, the OS-keyring encryption key that every
+  `SN_SDK_CREDENTIALS_DIR` shares (leaving any other directory's file unreadable)
+  and the pre-4.14 keyring entry. now-sdk reports success even when a keyring
+  deletion failed.
+
+If `import --from now-sdk` cannot read the file, do not delete or move it either.
+Check that `SN_SDK_CREDENTIALS_DIR` and `SN_SDK_KEY_SOURCE` match what now-sdk uses.
+To carry on without it, add the aliases to sn-credstore directly with
+`now-sdk-x auth --add <instance>`: through the shim, now-sdk saves only to
+sn-credstore and opens neither its own file nor its keyring key.
 
 ### Verify
 

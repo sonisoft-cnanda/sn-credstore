@@ -75,14 +75,15 @@ export function decodeNowSdkCredentialsFile(file: Uint8Array, path = 'credential
     const corrupt = (): never => {
         throw new StoreCorruptError(
             `${path} is truncated or not in the format now-sdk writes`,
-            // Not "re-run now-sdk auth --add" on its own: saving a login reads this file,
-            // and a keyring-backed now-sdk then offers a reset that deletes it, the shared key
-            // and the pre-4.14 keyring copy.
-            'Do not delete the file, and decline any reset now-sdk offers: a reset deletes it, the keyring ' +
-                'encryption key other directories\' files may share, and the pre-4.14 keyring copy. First check that ' +
-                'SN_SDK_CREDENTIALS_DIR and SN_SDK_KEY_SOURCE match what now-sdk uses. If the file really is damaged, ' +
-                'move it aside under another name before signing in again with `now-sdk auth --add` (with no file, ' +
-                'now-sdk starts a new one instead of offering a reset), then import again.',
+            // Never back into now-sdk's own store: saving a login there reads this file and
+            // offers a reset (deleting it, the shared key and the pre-4.14 copy), and with the
+            // file moved aside a failed keyring read looks like no key, so now-sdk mints a new
+            // shared key. now-sdk-x saves to sn-credstore and touches neither.
+            'Do not delete or move the file, and decline any reset now-sdk offers: a reset deletes it, the keyring ' +
+                'encryption key other directories\' files may share, and the pre-4.14 keyring copy. Check that ' +
+                'SN_SDK_CREDENTIALS_DIR and SN_SDK_KEY_SOURCE match what now-sdk uses. To carry on without it, add ' +
+                'the aliases to sn-credstore directly with `now-sdk-x auth --add <instance>`, which opens neither ' +
+                'this file nor its key.',
             { storeId: STORE_ID },
         );
     };

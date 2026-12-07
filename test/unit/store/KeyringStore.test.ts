@@ -7,7 +7,8 @@ describe('KeyringStore.delete', () => {
         // and with the shim on it resets this store instead.
         const failure = await new KeyringStore(1_000).delete().catch((error: { code: string; remediation: string }) => error);
         expect(failure).toMatchObject({ code: 'READ_ONLY_STORE' });
-        expect((failure as { remediation: string }).remediation).toContain('"Removing now-sdk\'s copy"');
+        expect((failure as { remediation: string }).remediation).toContain('leave it in place');
+        expect((failure as { remediation: string }).remediation).toContain('"now-sdk\'s own copy"');
         expect((failure as { remediation: string }).remediation).not.toContain('--delete');
     });
 });

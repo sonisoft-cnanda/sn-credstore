@@ -24,9 +24,10 @@ describe('import cleanup advice', () => {
         // Every spelling can hit the wrong copy: the vault (shim on), another
         // directory, an older now-sdk on PATH, or a key whose deletion failed.
         expect(advice).not.toMatch(/SN_CRED_STORE_DISABLE=1|SN_SDK_CREDENTIALS_DIR=|run exactly/);
-        expect(advice).toContain('Never remove it with `now-sdk auth --delete all` while sn-credstore is active');
+        expect(advice).toContain('Leave it in place. Do not remove it with `now-sdk auth --delete all`');
         expect(advice).toContain('that deletes this store instead');
-        expect(advice).toContain('"Removing now-sdk\'s copy"');
+        expect(advice).toContain('the OS-keyring key that every now-sdk credentials directory shares');
+        expect(advice).toContain('"now-sdk\'s own copy"');
     });
 });
 

@@ -13,6 +13,13 @@ import { nowSdkCredentialsPath } from '../dist/esm/store/NowSdkFileSource.js';
 const home = process.env.SN_SDK_HOME;
 assert.ok(home, 'set SN_SDK_HOME to the installed @servicenow/sdk');
 const sdkRequire = createRequire(join(home, 'package.json'));
+// credentials.enc arrived in 4.14; an older SDK (still allowlisted) has no such file.
+const sdkCliVersion = sdkRequire('@servicenow/sdk-cli/package.json').version;
+const [major, minor] = sdkCliVersion.split('.').map(Number);
+if (major < 4 || (major === 4 && minor < 14)) {
+    console.log(`sdk-path: not applicable to sdk-cli ${sdkCliVersion} (no credentials.enc before 4.14)`);
+    process.exit(0);
+}
 const fileStore = sdkRequire(sdkRequire.resolve('@servicenow/sdk-cli/dist/auth/credential-store/file-store.js'));
 assert.equal(typeof fileStore.credentialsFilePath, 'function', 'this SDK does not export credentialsFilePath()');
 

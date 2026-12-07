@@ -88,8 +88,10 @@ const noKeyring: SdkKeyringModule = {
 describe('nowSdkCredentialsPath', () => {
     it('follows SN_SDK_CREDENTIALS_DIR, and treats an empty value as unset like the SDK does', () => {
         expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '/x/y' })).toBe('/x/y/credentials.enc');
-        expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '' })).toBe(join(homedir(), '.now-sdk', 'credentials.enc'));
-        expect(nowSdkCredentialsPath({})).toBe(join(homedir(), '.now-sdk', 'credentials.enc'));
+        // now-sdk's spelling: forward slashes on every platform.
+        const sdkDefault = join(homedir(), '.now-sdk', 'credentials.enc').replaceAll('\\', '/');
+        expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '' })).toBe(sdkDefault);
+        expect(nowSdkCredentialsPath({})).toBe(sdkDefault);
     });
 
     // Expected values are pathe 1.1.2's own join (what now-sdk 4.14 uses), not node's.
@@ -296,8 +298,10 @@ describe('decodeNowSdkCredentialsFile', () => {
         let remediation = '';
         try { decodeNowSdkCredentialsFile(Buffer.alloc(0)); } catch (error) { remediation = (error as { remediation: string }).remediation; }
         expect(remediation).toContain('decline any reset');
-        expect(remediation).toContain('move it aside');
-        expect(remediation).not.toMatch(/re-run `now-sdk auth --add`/);
+        // Moving it aside is unsafe too: a failed keyring read then mints a new shared key.
+        expect(remediation).toContain('Do not delete or move the file');
+        expect(remediation).toContain('`now-sdk-x auth --add <instance>`');
+        expect(remediation).not.toMatch(/`now-sdk auth --add`|move it aside/);
     });
 
     it('refuses a newer format version without calling it corrupt', () => {

@@ -133,18 +133,18 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
  * keyring entry together. That key is one entry shared by every
  * SN_SDK_CREDENTIALS_DIR, so an empty directory here does not prove nothing else
  * depends on it: after a keyring import the command is never recommended, only
- * warned about. Nor is a runnable delete printed after a now-sdk import: with the
- * shim installed (now-sdk-x, the preload in NODE_OPTIONS, a `now-sdk` alias) it
- * resets THIS store; in another directory or with an older now-sdk on PATH it
- * deletes a different copy; and now-sdk does not report a keyring deletion that
- * failed. The advice warns, and the README covers removal.
+ * warned about. Nor is any removal suggested after a now-sdk import: with the
+ * shim installed (now-sdk-x, the preload in NODE_OPTIONS, a `now-sdk` alias) the
+ * delete resets THIS store, and without it, it takes the shared key that other
+ * directories' files depend on. Both copies are left alone.
  */
 export function cleanupAdvice(from: 'keyring' | 'now-sdk', sdkStore: Pick<NowSdkFileSource, 'exists' | 'path'>): string {
     if (from === 'now-sdk') {
         return 'The now-sdk store was left intact as a rollback path; a bare `now-sdk` (without now-sdk-x) keeps using it.\n' +
-            'Never remove it with `now-sdk auth --delete all` while sn-credstore is active (now-sdk-x, or its preload ' +
-            'in NODE_OPTIONS): that deletes this store instead. Before removing now-sdk\'s copy at all, read ' +
-            '"Removing now-sdk\'s copy" in the sn-credstore README.\n';
+            'Leave it in place. Do not remove it with `now-sdk auth --delete all`: while sn-credstore is active ' +
+            '(now-sdk-x, or its preload in NODE_OPTIONS) that deletes this store instead, and without it, it also ' +
+            'deletes the OS-keyring key that every now-sdk credentials directory shares. See "now-sdk\'s own copy" ' +
+            'in the sn-credstore README.\n';
     }
     return 'The OS keyring copy was left intact as a rollback path; a bare `now-sdk` 4.13 or older keeps using it.\n' +
         'Leave it in place: with now-sdk 4.14 or newer, `now-sdk auth --delete all` also deletes the selected ' +

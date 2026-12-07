@@ -102,8 +102,8 @@ export class KeyringStore implements ICredentialStore {
                 'refusing to delete the OS keyring entry',
                 // Not `now-sdk auth --delete all`: from now-sdk 4.14 it also deletes
                 // credentials.enc and its keyring key, and with the shim on, this store.
-                'The keyring copy is deliberately preserved as a rollback path after migration. To remove ' +
-                    'now-sdk\'s copies, follow "Removing now-sdk\'s copy" in the sn-credstore README.',
+                'The keyring copy is deliberately preserved as a rollback path after migration: leave it in ' +
+                    'place. See "now-sdk\'s own copy" in the sn-credstore README.',
                 { storeId: this.id },
             );
         }

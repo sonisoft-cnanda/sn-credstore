@@ -10,8 +10,33 @@
  * this is a port, not an approximation. The QA gate (scripts/verify-sdk-path.mjs)
  * compares it with each allowlisted SDK's own credentialsFilePath().
  *
- * Ported from pathe 1.1.2 (MIT, https://github.com/unjs/pathe): join, normalize,
+ * Ported from pathe 1.1.2 (https://github.com/unjs/pathe): join, normalize,
  * normalizeString, isAbsolute and normalizeWindowsPath, unchanged in behaviour.
+ * Its licence follows.
+ */
+
+/*!
+ * pathe — MIT License
+ *
+ * Copyright (c) Pooya Parsa <pooya@pi0.io> - Daniel Roe <daniel@roe.dev>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
  */
 
 const DRIVE_LETTER_START = /^[A-Za-z]:\//;

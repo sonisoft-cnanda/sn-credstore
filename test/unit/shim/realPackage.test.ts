@@ -389,7 +389,7 @@ describe('published sdk-cli compatibility', () => {
         const imported = await importKeyring();
         expect(`${imported.stdout}\n${imported.stderr}`).not.toMatch(/fabricated/);
         expect(imported.stdout).toContain('Leave it in place');
-        expect(imported.stdout).not.toContain('Removing now-sdk');
+        expect(imported.stdout).not.toMatch(/SN_CRED_STORE_DISABLE=1|now-sdk's own copy/);
         const config = { ...loadConfig(), store: 'file' as const, disabled: false, blobPath };
         expect((await listAliases(config)).aliases.map((a) => a.alias)).toEqual(Object.keys(ONE_ALIAS));
     }, 120_000);
