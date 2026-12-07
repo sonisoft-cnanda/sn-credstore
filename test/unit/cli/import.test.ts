@@ -19,20 +19,15 @@ describe('import cleanup advice', () => {
         expect(advice.includes('sn-credstore import --from now-sdk')).toBe(exists);
     });
 
-    it('gives the now-sdk delete only with the shim switched off, and says what it takes', () => {
+    it('prints no runnable delete after a now-sdk import, only the warning and where removal is covered', () => {
         const advice = cleanupAdvice('now-sdk', at(true));
-        // With the shim installed the same command reaches the vault's reset.
-        expect(advice).toContain("`SN_CRED_STORE_DISABLE=1 SN_SDK_CREDENTIALS_DIR='/sandbox/.now-sdk' now-sdk auth --delete all`");
-        expect(advice.match(/now-sdk auth --delete all/g)).toHaveLength(1);
-        expect(advice).toContain('it would delete this store instead');
-        expect(advice).toContain('once nothing on this host needs');
-        expect(advice).toContain('the keyring encryption key');
+        // Every spelling can hit the wrong copy: the vault (shim on), another
+        // directory, an older now-sdk on PATH, or a key whose deletion failed.
+        expect(advice).not.toMatch(/SN_CRED_STORE_DISABLE=1|SN_SDK_CREDENTIALS_DIR=|run exactly/);
+        expect(advice).toContain('Never remove it with `now-sdk auth --delete all` while sn-credstore is active');
+        expect(advice).toContain('that deletes this store instead');
+        expect(advice).toContain('"Removing now-sdk\'s copy"');
     });
-});
-
-it('quotes the directory as one shell word, whatever it contains', () => {
-    const advice = cleanupAdvice('now-sdk', { exists: () => true, path: "/srv/it's here/credentials.enc" });
-    expect(advice).toContain("SN_SDK_CREDENTIALS_DIR='/srv/it'\\''s here' now-sdk auth --delete all");
 });
 
 describe('import source selection', () => {

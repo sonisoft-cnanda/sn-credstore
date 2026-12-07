@@ -251,6 +251,8 @@ describe('headless session', () => {
         // found") would be the silent fallback, and its next write would wipe the store.
         const wrapped = await runHeadless(process.execPath, [wrapper, 'auth', '--list'],
             headlessEnv({ SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: unreadable }));
+        // The shim's read error, so a wrapper that failed to start cannot pass.
+        expect(wrapped).toMatch(/could not read/i);
         expect(wrapped).not.toContain('No credentials found');
         expect(wrapped).not.toContain('headlessfixture');
         expect(wrapped).not.toContain('KEYRING_ENTRY_OPENED');

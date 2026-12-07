@@ -334,8 +334,8 @@ describe('published sdk-cli compatibility', () => {
         // 4. The SDK's copy is byte-for-byte untouched, and the cleanup advice says
         //    what `now-sdk auth --delete all` takes with it.
         expect(await readFile(encrypted)).toEqual(before);
-        expect(imported.stdout).toContain(`\`SN_CRED_STORE_DISABLE=1 SN_SDK_CREDENTIALS_DIR='${sdkCredentialsDir}' now-sdk auth --delete all\``);
-        expect(imported.stdout).toContain('it would delete this store instead');
+        expect(imported.stdout).toContain('that deletes this store instead');
+        expect(imported.stdout).not.toContain('SN_CRED_STORE_DISABLE=1');
     }, 600_000);
 
     it(`recovers an unreadable store with a pending update through sdk-cli ${NEWEST_SDK}'s removeCredentials('all')`, async () => {
@@ -389,7 +389,7 @@ describe('published sdk-cli compatibility', () => {
         const imported = await importKeyring();
         expect(`${imported.stdout}\n${imported.stderr}`).not.toMatch(/fabricated/);
         expect(imported.stdout).toContain('Leave it in place');
-        expect(imported.stdout).not.toContain('To remove it');
+        expect(imported.stdout).not.toContain('Removing now-sdk');
         const config = { ...loadConfig(), store: 'file' as const, disabled: false, blobPath };
         expect((await listAliases(config)).aliases.map((a) => a.alias)).toEqual(Object.keys(ONE_ALIAS));
     }, 120_000);

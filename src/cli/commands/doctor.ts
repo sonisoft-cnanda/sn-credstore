@@ -11,7 +11,8 @@ import { KeyringStore } from '../../store/KeyringStore.js';
 import { NowSdkFileSource } from '../../store/NowSdkFileSource.js';
 import { findSdkCliCandidates, KNOWN_GOOD_VERSIONS, storageLayoutFor } from '../../shim/locateSdkCli.js';
 import { PATCHED_ENV_VAR } from '../../shim/patch.js';
-import { parseKeyStore } from '../../types.js';
+import { KeyStore, parseKeyStore } from '../../types.js';
+import { copyKeyStore } from '../../vault/transfer.js';
 import { describeProblems, findCredentialProblems } from '../../validate.js';
 import { stat } from 'node:fs/promises';
 import { hasFlag } from '../main.js';
@@ -137,7 +138,10 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
     if (sdkStoreExists) {
         try {
             const { blob } = await sdkStore.read();
-            const parsed = blob === null ? {} : parseKeyStore(blob);
+            // The importer's own validation: an entry it would reject is not reported as importable.
+            let parsed: KeyStore | null;
+            try { parsed = blob === null ? {} : copyKeyStore(parseKeyStore(blob)); }
+            catch { parsed = null; }
             const sAliases = Object.keys(parsed ?? {});
             checks.push({
                 name: 'now-sdk 4.14+ drift',
