@@ -80,7 +80,19 @@ const REVIEWED_CREDENTIAL_STORE_HASHES = new Set([
 /** Everything auth/index.js calls on credential-store; the shim replaces all of them. */
 const CREDENTIAL_STORE_FUNCTIONS = ['read', 'write', 'hasStoredData', 'reset'] as const;
 /** credential-store/file-store's exports that change credentials.enc. */
-const FILE_STORE_MUTATORS = ['writeEncryptedFileAtomic', 'deleteEncryptedFile'] as const;
+/**
+ * credential-store/file-store's functions that touch credentials.enc's contents.
+ * The reader is included: with SN_SDK_KEY_SOURCE=env, a read captured before the
+ * shim installed needs neither the keyring nor a mutator, and would return the
+ * SDK's own (possibly stale) credentials instead of the vault's.
+ */
+const FILE_STORE_TRIPWIRES = ['readEncryptedFile', 'writeEncryptedFileAtomic', 'deleteEncryptedFile'] as const;
+/**
+ * Set on globalThis once the shim is installed in this process. Unlike
+ * PATCHED_ENV_VAR it is not inherited, so a child process that runs the SDK
+ * natively cannot mistake itself for one whose storage sn-credstore owns.
+ */
+export const ACTIVE_SYMBOL = Symbol.for('@sonisoft/sn-credstore.active');
 const INITIALIZING_SYMBOL = Symbol.for('@sonisoft/sn-credstore.initializing-operations');
 const transactionRequiredPaths = new Set<string>();
 
@@ -285,15 +297,16 @@ function patchCredentialStore(path: string, moduleExports: unknown, config: Reso
 }
 
 /**
- * Make credential-store's file mutators hard failures.
+ * Make credential-store's file reader and mutators hard failures.
  *
  * Replacing credential-store's exports cannot revoke a reference taken before the
  * shim installed (an ESM import snapshots CommonJS exports). Such a captured
  * `reset` would run the published one, which deletes credentials.enc BEFORE it
- * reaches the KeyChain tripwire. Every reviewed release calls these two through
- * `(0, file_store_1.name)()`, a property read at call time, so replacing them
- * here stops that before anything on disk changes. Nothing else in the SDK
- * calls them, and the vault never does.
+ * reaches the KeyChain tripwire, and a captured `read` with an env-supplied key
+ * would decrypt the SDK's own copy without touching the keyring. Every reviewed
+ * release calls these through `(0, file_store_1.name)()`, a property read at call
+ * time, so replacing them here stops both before the file is read or changed.
+ * Nothing outside credential-store calls them, and the vault never does.
  *
  * By the time credential-store's exports reach the shim, its top-level
  * require('./file-store') has run, so the instance it uses is in the module
@@ -309,18 +322,18 @@ function installFileStoreTripwire(credentialStorePath: string): void {
             fileStore = undefined;
         }
     }
-    for (const name of FILE_STORE_MUTATORS) {
+    for (const name of FILE_STORE_TRIPWIRES) {
         if (typeof fileStore?.[name] !== 'function') {
             throw new ShimPreconditionError(`SDK credential-store/file-store.${name} is missing at ${fileStorePath}`,
                 'The SDK\'s credential storage layer has changed. This shim must be updated before it can be used.');
         }
     }
-    for (const name of FILE_STORE_MUTATORS) {
+    for (const name of FILE_STORE_TRIPWIRES) {
         fileStore![name] = function fileStoreTripwire(): never {
             throw new ShimPreconditionError(
                 `SDK credential storage reached file-store.${name} at ${fileStorePath} while sn-credstore is installed`,
-                'A reference to the SDK\'s own credential-store, taken before the shim installed, tried to change ' +
-                    'credentials.enc; it was not modified. Load @sonisoft/sn-credstore/register before the SDK.',
+                'A reference to the SDK\'s own credential-store, taken before the shim installed, tried to use ' +
+                    'credentials.enc; it was neither read nor modified. Load @sonisoft/sn-credstore/register before the SDK.',
             );
         };
     }
@@ -583,6 +596,7 @@ export function installKeyChainShim(overrides: Partial<ResolvedConfig> = {}): Sh
     }
 
     process.env[PATCHED_ENV_VAR] = '1';
+    (globalThis as Record<symbol, unknown>)[ACTIVE_SYMBOL] = true;
     logger.debug(`shim installed (store: ${config.store}, path: ${config.blobPath})`);
 
     return {

@@ -113,8 +113,10 @@ function headlessEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     // 4.14.0 predates SN_SDK_KEY_SOURCE and always uses the keyring, and older SDKs
     // and `doctor` read the legacy entry. No child may reach the real keyring, so
     // @napi-rs/keyring is a stub that refuses every entry: to the SDK that reads as
-    // the locked keyring of a headless session.
-    env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ''} --require ${keyringStub}`.trim();
+    // the locked keyring of a headless session. NODE_OPTIONS is replaced, not
+    // appended to: an inherited --require that loaded the SDK first would bind the
+    // real keyring before the stub installed.
+    env.NODE_OPTIONS = `--require ${keyringStub}`;
     return env;
 }
 

@@ -229,46 +229,16 @@ export class NowSdkFileSource {
                 'now-sdk accepts only "keyring" (the default) or "env".', { storeId: STORE_ID });
         }
 
-        const { Entry, AsyncEntry } = this.options.keyring ?? loadSdkKeyring(STORE_ID);
-        const keyMissing = new StoreUnavailableError(
-            `${this.path} exists, but its encryption key is not in the OS keyring`,
-            `now-sdk keeps the key in the keyring (service "${SDK_KEYRING_SERVICE}", account "${NOW_SDK_KEY_ACCOUNT}"). ` +
-                'Run this from the desktop session where now-sdk was used, or — if that now-sdk runs with ' +
-                'SN_SDK_KEY_SOURCE=env — set SN_SDK_KEY_SOURCE=env and SN_SDK_ENCRYPTION_KEY for this command too.',
-            { storeId: STORE_ID },
-        );
-        const readFailure = (err: unknown): null => {
-            if (isNoEntry(err)) return null;
-            // Not collapsed into "no key": a locked keyring is not an absent one.
+        const stored = await this.keyringSecret();
+        if (stored === null || stored === undefined) {
             throw new StoreUnavailableError(
-                `OS keyring read failed: ${(err as Error).message}`,
-                'The keyring is unavailable or locked. Run the import from a desktop session where the wallet ' +
-                    'can unlock.',
-                { storeId: STORE_ID, cause: err },
+                `${this.path} exists, but its encryption key is not in the OS keyring`,
+                `now-sdk keeps the key in the keyring (service "${SDK_KEYRING_SERVICE}", account "${NOW_SDK_KEY_ACCOUNT}"). ` +
+                    'Run this from the desktop session where now-sdk was used, or — if that now-sdk runs with ' +
+                    'SN_SDK_KEY_SOURCE=env — set SN_SDK_KEY_SOURCE=env and SN_SDK_ENCRYPTION_KEY for this command too.',
+                { storeId: STORE_ID },
             );
-        };
-        const timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-
-        let stored: ArrayLike<number> | null | undefined;
-        const asyncEntry = AsyncEntry === undefined ? undefined : new AsyncEntry(SDK_KEYRING_SERVICE, NOW_SDK_KEY_ACCOUNT);
-        if (typeof asyncEntry?.getSecret === 'function') {
-            // Off the event loop, so the timeout can actually fire on a locked wallet.
-            stored = await withKeyringTimeout('keyring read', timeoutMs, STORE_ID, () => asyncEntry.getSecret!().catch(readFailure));
-        } else {
-            const entry = new Entry(SDK_KEYRING_SERVICE, NOW_SDK_KEY_ACCOUNT);
-            if (typeof entry.getSecret !== 'function') {
-                throw new StoreUnavailableError('the @napi-rs/keyring found cannot read binary secrets',
-                    'Install @servicenow/sdk 4.14 or newer (npm i -g @servicenow/sdk), then import again.', { storeId: STORE_ID });
-            }
-            stored = await withKeyringTimeout('keyring read', timeoutMs, STORE_ID, () => {
-                try {
-                    return entry.getSecret!();
-                } catch (err) {
-                    return readFailure(err);
-                }
-            });
         }
-        if (stored === null || stored === undefined) throw keyMissing;
 
         // 4.14.0 stored the raw 32 bytes; 4.14.2+ stores 44 bytes of base64 text,
         // because some Secret Service backends corrupt non-UTF-8 bytes. The lengths
@@ -285,5 +255,51 @@ export class NowSdkFileSource {
             );
         }
         return key;
+    }
+
+    /**
+     * Whether a now-sdk 4.14+ has saved its encryption key in the OS keyring. The
+     * key is one entry shared by every SN_SDK_CREDENTIALS_DIR, so this is true
+     * whichever directory that now-sdk migrated the pre-4.14 keyring copy into,
+     * and stays true until `now-sdk auth --delete all`. Reads the keyring (it may
+     * prompt) and throws, never answers false, when the keyring cannot be read.
+     */
+    async keyringKeyExists(): Promise<boolean> {
+        const stored = await this.keyringSecret();
+        return stored !== null && stored !== undefined && stored.length > 0;
+    }
+
+    /** The SDK key entry's bytes, or null when there is no entry. */
+    private async keyringSecret(): Promise<ArrayLike<number> | null | undefined> {
+        const { Entry, AsyncEntry } = this.options.keyring ?? loadSdkKeyring(STORE_ID);
+        const readFailure = (err: unknown): null => {
+            if (isNoEntry(err)) return null;
+            // Not collapsed into "no key": a locked keyring is not an absent one.
+            throw new StoreUnavailableError(
+                `OS keyring read failed: ${(err as Error).message}`,
+                'The keyring is unavailable or locked. Run the import from a desktop session where the wallet ' +
+                    'can unlock.',
+                { storeId: STORE_ID, cause: err },
+            );
+        };
+        const timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+        const asyncEntry = AsyncEntry === undefined ? undefined : new AsyncEntry(SDK_KEYRING_SERVICE, NOW_SDK_KEY_ACCOUNT);
+        if (typeof asyncEntry?.getSecret === 'function') {
+            // Off the event loop, so the timeout can actually fire on a locked wallet.
+            return withKeyringTimeout('keyring read', timeoutMs, STORE_ID, () => asyncEntry.getSecret!().catch(readFailure));
+        }
+        const entry = new Entry(SDK_KEYRING_SERVICE, NOW_SDK_KEY_ACCOUNT);
+        if (typeof entry.getSecret !== 'function') {
+            throw new StoreUnavailableError('the @napi-rs/keyring found cannot read binary secrets',
+                'Install @servicenow/sdk 4.14 or newer (npm i -g @servicenow/sdk), then import again.', { storeId: STORE_ID });
+        }
+        return withKeyringTimeout('keyring read', timeoutMs, STORE_ID, () => {
+            try {
+                return entry.getSecret!();
+            } catch (err) {
+                return readFailure(err);
+            }
+        });
     }
 }

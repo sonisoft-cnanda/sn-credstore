@@ -84,13 +84,16 @@ sn-credstore import --from keyring
 Once any 4.14+ `now-sdk` has run, it copies the keyring blob into
 `credentials.enc` and never updates the keyring blob again, so `--from keyring`
 refuses (that copy can hold stale tokens and miss newer aliases) unless you pass
-`--allow-stale`. If your `now-sdk` runs with `SN_SDK_KEY_SOURCE=env`, set the same
+`--allow-stale`. It refuses when the selected `credentials.enc` exists, and also
+when now-sdk's encryption key is in the OS keyring: that key is shared by every
+`SN_SDK_CREDENTIALS_DIR`, so it shows a migration even into another directory. If your `now-sdk` runs with `SN_SDK_KEY_SOURCE=env`, set the same
 `SN_SDK_KEY_SOURCE` and `SN_SDK_ENCRYPTION_KEY` for the import.
 
 The SDK's copy is **left intact** as a rollback path. now-sdk's only way to prune
-it is `now-sdk auth --delete all`, and from 4.14 that deletes everything now-sdk
-stores on the host: `credentials.enc` (in every `SN_SDK_CREDENTIALS_DIR`, since they
-share one keyring key), the key and the old keyring entry. Run it only once nothing
+it is `now-sdk auth --delete all`. From 4.14 that deletes the selected
+`credentials.enc`, the encryption key and the old keyring entry; any other
+keyring-backed `credentials.enc` (another `SN_SDK_CREDENTIALS_DIR`) is left on disk
+but can no longer be decrypted, since they share that key. Run it only once nothing
 needs now-sdk's own credentials — never as cleanup after `--from keyring` while a
 `credentials.enc` exists, which that import did not copy.
 

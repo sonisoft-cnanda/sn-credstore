@@ -93,6 +93,21 @@ describe('nowSdkCredentialsPath', () => {
     });
 });
 
+describe('NowSdkFileSource.keyringKeyExists', () => {
+    it('answers from the shared key entry, whatever directory is selected, and only reads it', async () => {
+        const empty = await sdkDir();
+        const withKey = fakeKeyring(Buffer.from(randomBytes(32).toString('base64'), 'utf8'));
+        await expect(new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: empty }, keyring: withKey }).keyringKeyExists()).resolves.toBe(true);
+        expect(withKey.opened).toEqual(['ServiceNow/now-sdk-credentials-key']);
+        await expect(new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: empty }, keyring: fakeKeyring(null) }).keyringKeyExists()).resolves.toBe(false);
+    });
+
+    it('throws, never answers false, when the keyring cannot be read', async () => {
+        const locked = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: await sdkDir() }, keyring: fakeKeyring(new Error('locked collection')) });
+        await expect(locked.keyringKeyExists()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE' });
+    });
+});
+
 describe('NowSdkFileSource with the key in the OS keyring', () => {
     it('uses the promise API when the keyring has one, so a locked wallet times out', async () => {
         const key = randomBytes(32);

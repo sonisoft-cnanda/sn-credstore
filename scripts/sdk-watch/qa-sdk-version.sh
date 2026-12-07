@@ -33,6 +33,26 @@ sandbox="$(mktemp -d -t sdk-qa-store-XXXXXX)"
 export SN_CRED_STORE=file
 export SN_CRED_STORE_PATH="$sandbox/credentials.json"
 unset SN_CRED_STORE_DISABLE SN_CRED_STORE_KEY
+# The SDK's own 4.14+ store too: a run-owned directory and an env key, never ~/.now-sdk.
+export SN_SDK_CREDENTIALS_DIR="$sandbox/now-sdk"
+export SN_SDK_KEY_SOURCE=env
+SN_SDK_ENCRYPTION_KEY="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64'))")"
+export SN_SDK_ENCRYPTION_KEY
+# `doctor` reads the legacy keyring entry; checking the sandbox must not prompt the
+# developer's wallet, so it runs against a @napi-rs/keyring that refuses every entry.
+keyring_stub="$sandbox/keyring-stub.cjs"
+cat >"$keyring_stub" <<'STUB'
+'use strict';
+const Module = require('node:module');
+const load = Module._load;
+Module._load = function (request, ...rest) {
+    if (request === '@napi-rs/keyring') {
+        const refuse = () => { throw new Error('OS keyring unavailable (QA stub)'); };
+        return { Entry: class { constructor() { refuse(); } }, AsyncEntry: class { constructor() { refuse(); } } };
+    }
+    return load.call(this, request, ...rest);
+};
+STUB
 
 step() { # step <name> <command...>
     local name="$1"
@@ -57,7 +77,7 @@ done
 [[ -d node_modules ]] || step npm-ci npm ci
 step lint npm run lint
 step build npm run build
-reported="$(node ./bin/sn-credstore.js doctor --json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{process.stdout.write(JSON.parse(s).config.blobPath)}catch{}})")"
+reported="$(NODE_OPTIONS="--require $keyring_stub" node ./bin/sn-credstore.js doctor --json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{process.stdout.write(JSON.parse(s).config.blobPath)}catch{}})")"
 if [[ "$reported" != "$SN_CRED_STORE_PATH" ]]; then
     printf 'sandbox\tfail\t0\tstore resolved to %s, not the sandbox; refusing to run tests\n' "${reported:-?}" >>"$results"
 else

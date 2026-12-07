@@ -40,11 +40,18 @@ exports (`read`, `write`, `hasStoredData`, `reset`) with vault-backed versions a
 turns every `KeyChain` method into a `SHIM_PRECONDITION_FAILED` tripwire: only
 credential-store reaches `KeyChain` in this layout, so a call landing there came
 through an unreviewed path — and redirecting it would be destructive, because
-`deletePassword` now deletes the key. credential-store/file-store's two
-mutators (`writeEncryptedFileAtomic`, `deleteEncryptedFile`) become tripwires
-too: a reference to the published `reset`/`write` taken before the shim
-installed (an ESM import snapshots CommonJS exports) would otherwise unlink
-`credentials.enc` before reaching the KeyChain tripwire. The credential-store source is
+`deletePassword` now deletes the key. credential-store/file-store's reader and
+two mutators (`readEncryptedFile`, `writeEncryptedFileAtomic`,
+`deleteEncryptedFile`) become tripwires too: a reference to the published
+`reset`/`write` taken before the shim installed (an ESM import snapshots
+CommonJS exports) would otherwise unlink `credentials.enc` before reaching the
+KeyChain tripwire, and a captured `read` with `SN_SDK_KEY_SOURCE=env` would
+decrypt the SDK's own copy without touching the keyring.
+
+Installing sets `NOW_SDK_KEYCHAIN_PATCHED=1` (inherited by child processes) and
+`globalThis[ACTIVE_SYMBOL]` (`Symbol.for('@sonisoft/sn-credstore.active')`, this
+process only). Code deciding whether *this* process's SDK storage is the vault
+must use the symbol: a child that runs the SDK natively inherits the variable. The credential-store source is
 hash-checked (`REVIEWED_CREDENTIAL_STORE_HASHES`), and the auth hash must agree
 with the layout on disk (`CREDENTIAL_STORE_AUTH_HASHES`).
 

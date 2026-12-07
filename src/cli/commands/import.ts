@@ -62,17 +62,25 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
         // first run and never writes the keyring entry again. Importing the
         // keyring copy then would quietly bring in stale tokens and miss every
         // alias added since, so refuse unless asked explicitly.
-        const sdkStore = new NowSdkFileSource();
-        if (sdkStore.exists() && !hasFlag(argv, '--allow-stale')) {
+        const sdkStore = new NowSdkFileSource({ timeoutMs: 25_000 });
+        const allowStale = hasFlag(argv, '--allow-stale');
+        const stale = (why: string): number => {
             process.stderr.write(
-                `${sdkStore.path} exists: a now-sdk 4.14 or newer has taken over these credentials, and the OS ` +
-                    'keyring copy is no longer updated.\nImport the current copy with: sn-credstore import --from now-sdk\n' +
-                    'To import the older keyring copy anyway, add --allow-stale.\n',
+                `${why}: a now-sdk 4.14 or newer has taken over these credentials, and the OS keyring copy is no ` +
+                    'longer updated.\nImport the current copy with: sn-credstore import --from now-sdk (with the ' +
+                    'SN_SDK_CREDENTIALS_DIR that now-sdk uses)\nTo import the older keyring copy anyway, add --allow-stale.\n',
             );
             return 2;
+        };
+        if (sdkStore.exists() && !allowStale) return stale(`${sdkStore.path} exists`);
+        process.stderr.write('Reading the OS keyring — this may prompt for your wallet password.\n');
+        // The selected directory proves nothing about the others: the migration may
+        // have gone to the default ~/.now-sdk or another SN_SDK_CREDENTIALS_DIR. The
+        // key entry it saved is shared by all of them.
+        if (!allowStale && await sdkStore.keyringKeyExists()) {
+            return stale('now-sdk 4.14+ has saved its credential encryption key in the OS keyring');
         }
         const keyring = new KeyringStore(25_000);
-        process.stderr.write('Reading the OS keyring — this may prompt for your wallet password.\n');
         sourceBlob = (await keyring.read()).blob;
     }
 

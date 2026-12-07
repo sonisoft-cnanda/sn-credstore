@@ -11,7 +11,7 @@ import { loadConfig } from '../../../src/config.js';
 import { listAliases } from '../../../src/api.js';
 import { KNOWN_GOOD_VERSIONS, storageLayoutFor } from '../../../src/shim/locateSdkCli.js';
 import { assertPatchable, patchKeyChainModule, patchSdkOperationModule, resetVaultForTesting } from '../../../src/shim/patch.js';
-import { FILE_STORE_MUTATORS, ensureSdkCliFixture, seedFileStore } from '../../helpers/sdkCliFixture.js';
+import { FILE_STORE_TRIPWIRES, ensureSdkCliFixture, seedFileStore } from '../../helpers/sdkCliFixture.js';
 
 /** keychain/index.js is byte-identical across every reviewed release of a storage layout. */
 const REVIEWED_KEYCHAIN_SHA256 = {
@@ -88,6 +88,41 @@ Module._load = function (request, ...rest) {
 process.on('exit', () => {
     if (reached > 0) { process.stderr.write('OS keyring reached ' + reached + ' time(s)\\n'); process.exitCode = 1; }
 });
+`;
+
+/**
+ * A fabricated @napi-rs/keyring for the keyring import: it serves the pre-4.14
+ * entry (ServiceNow/now-sdk) and, when the fixture has one, now-sdk 4.14's key
+ * (ServiceNow/now-sdk-credentials-key) from the JSON file SNCS_KEYRING_FIXTURE
+ * names. It has no write or delete methods, and any other entry fails the process.
+ */
+const KEYRING_FIXTURE = `'use strict';
+const Module = require('node:module');
+const { readFileSync } = require('node:fs');
+const load = Module._load;
+const fixture = () => JSON.parse(readFileSync(process.env.SNCS_KEYRING_FIXTURE, 'utf8'));
+const secretFor = (account) => {
+    if (account === 'now-sdk') return fixture().legacy;
+    if (account === 'now-sdk-credentials-key') return fixture().key;
+    process.stderr.write('unexpected keyring entry ' + account + '\\n');
+    process.exit(3);
+};
+Module._load = function (request, ...rest) {
+    if (request === '@napi-rs/keyring') {
+        return {
+            Entry: class {
+                constructor(service, account) { this.account = account; }
+                getPassword() { return secretFor(this.account); }
+                getSecret() { const v = secretFor(this.account); return v === null ? null : Buffer.from(v, 'utf8'); }
+            },
+            AsyncEntry: class {
+                constructor(service, account) { this.account = account; }
+                async getSecret() { const v = secretFor(this.account); return v === null ? undefined : Buffer.from(v, 'utf8'); }
+            },
+        };
+    }
+    return load.call(this, request, ...rest);
+};
 `;
 
 async function writeKeyringGuard(dir: string): Promise<string> {
@@ -313,6 +348,9 @@ describe('published sdk-cli compatibility', () => {
         await writeFile(script, `const shim = require('@sonisoft/sn-credstore');
             shim.installKeyChainShim();
             (async () => {
+                // Proved in this process, before anything is deleted.
+                if ((await shim.listAliases()).path !== process.env.SN_CRED_STORE_PATH) throw new Error('sandbox path mismatch');
+                if (globalThis[shim.ACTIVE_SYMBOL] !== true) throw new Error('shim not marked active');
                 const auth = require('@servicenow/sdk-cli/dist/auth/index.js');
                 await auth.removeCredentials('all');
                 process.stdout.write('verified');
@@ -321,6 +359,35 @@ describe('published sdk-cli compatibility', () => {
         expect(result.stdout).toContain('verified');
         expect((await readdir(storeDir)).filter((f) => f === 'credentials.json' || f.includes('.pending-'))).toEqual([]);
     }, 600_000);
+
+    it('imports the pre-4.14 keyring copy only while no now-sdk 4.14 key is in the keyring', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'sncs-keyring-import-'));
+        dirs.push(dir);
+        const blobPath = join(dir, 'credentials.json');
+        const fixture = join(dir, 'keyring.json');
+        const keyring = join(dir, 'keyring-fixture.cjs');
+        await writeFile(keyring, KEYRING_FIXTURE);
+        // The selected SN_SDK_CREDENTIALS_DIR is empty throughout.
+        const env = { ...sandboxEnv(blobPath, join(dir, 'now-sdk'), keyring), SNCS_KEYRING_FIXTURE: fixture };
+        const cli = join(process.cwd(), 'bin', 'sn-credstore.js');
+        const importKeyring = () => execFileAsync(process.execPath, [cli, 'import', '--from', 'keyring'], { env, timeout: 30_000 });
+
+        // 1. A 4.14 key means some directory (here, not the selected one) holds the
+        //    current copy: the keyring copy is stale, and nothing is imported.
+        await writeFile(fixture, JSON.stringify({ legacy: JSON.stringify(ONE_ALIAS), key: randomBytes(32).toString('base64') }));
+        await expect(importKeyring()).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining('encryption key in the OS keyring') });
+        await expect(stat(blobPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        // 2. No key: the keyring copy is the current one. It is imported, and the
+        //    advice never recommends the delete that would remove it.
+        await writeFile(fixture, JSON.stringify({ legacy: JSON.stringify(ONE_ALIAS), key: null }));
+        const imported = await importKeyring();
+        expect(`${imported.stdout}\n${imported.stderr}`).not.toMatch(/fabricated/);
+        expect(imported.stdout).toContain('Leave it in place');
+        expect(imported.stdout).not.toContain('removes it together');
+        const config = { ...loadConfig(), store: 'file' as const, disabled: false, blobPath };
+        expect((await listAliases(config)).aliases.map((a) => a.alias)).toEqual(Object.keys(ONE_ALIAS));
+    }, 120_000);
 
     it(`refuses references to sdk-cli ${NEWEST_SDK}'s own credential-store taken before the shim installed`, async () => {
         const { dir, consumerDir } = await consumerFor(NEWEST_SDK);
@@ -340,9 +407,12 @@ describe('published sdk-cli compatibility', () => {
             import '@sonisoft/sn-credstore/register';
             const api = await import('@sonisoft/sn-credstore');
             if ((await api.listAliases()).path !== process.env.SN_CRED_STORE_PATH) throw new Error('sandbox path mismatch');
-            for (const [name, operation] of [['write', () => sdkStore.write({})], ['reset', () => sdkStore.reset()]]) {
-                try { await operation(); throw new Error('captured ' + name + ' did not fail closed'); }
-                catch (error) { if (error.code !== 'SHIM_PRECONDITION_FAILED') throw error; }
+            // read rewraps the tripwire as its own decrypt failure, so look along the cause chain.
+            const tripped = (error) => error?.code === 'SHIM_PRECONDITION_FAILED' || (error?.cause !== undefined && tripped(error.cause));
+            for (const [name, operation] of [['read', () => sdkStore.read()], ['write', () => sdkStore.write({})], ['reset', () => sdkStore.reset()]]) {
+                let result;
+                try { result = await operation(); } catch (error) { if (tripped(error)) continue; throw error; }
+                throw new Error('captured ' + name + ' did not fail closed' + (name === 'read' && result !== undefined ? ' and returned credentials' : ''));
             }
             process.stdout.write('verified');
         `);
@@ -445,9 +515,10 @@ async function verifyCredentialStoreLayout(packageRoot: string, keyringPath: str
     expect(patchSdkOperationModule(credentialStorePath, store, config)).toBe(true);
     expect(patchSdkOperationModule(credentialStorePath, store, config)).toBe(false);
 
-    // credentials.enc's two mutators are tripwires: a reference to the SDK's own
-    // credential-store taken before the shim installed cannot change the file.
-    for (const name of FILE_STORE_MUTATORS) {
+    // credentials.enc's reader and mutators are tripwires: a reference to the SDK's
+    // own credential-store taken before the shim installed can neither read nor
+    // change the file.
+    for (const name of FILE_STORE_TRIPWIRES) {
         expect(() => (fileStore[name] as () => unknown)()).toThrow(/while sn-credstore is installed/);
     }
     // The published reset unlinks credentials.enc before it reaches the keyring.

@@ -112,8 +112,13 @@ try {
         const inCand = candFiles.has(f);
         if (inBase && inCand && sha256(join(base, rel)) === sha256(join(cand, rel))) continue;
         const change = !inBase ? 'added' : !inCand ? 'removed' : 'changed';
-        const touches = inCand && f.endsWith('.js') && CREDENTIAL_STORAGE.test(readFileSync(join(cand, rel), 'utf8'));
-        if (touches) reasons.push(`${rel} (${change}) touches credential storage`);
+        // The rest of credential-store defines the encrypted format NowSdkFileSource
+        // decodes and the file functions the shim trips: any change there is a storage
+        // change, whatever words the new source happens to contain.
+        const storageFormat = rel.startsWith('dist/auth/credential-store/');
+        const touches = storageFormat ||
+            (inCand && f.endsWith('.js') && CREDENTIAL_STORAGE.test(readFileSync(join(cand, rel), 'utf8')));
+        if (touches) reasons.push(`${rel} (${change}) ${storageFormat ? 'changes the credential-store format or file functions' : 'touches credential storage'}`);
         authChanges.push({
             file: rel,
             change,
