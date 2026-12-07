@@ -71,8 +71,10 @@ export function loadSdkKeyring(storeId: string): SdkKeyringModule {
  * A locked wallet shows a GUI prompt and blocks indefinitely. A synchronous
  * native call (`Entry`) blocks the event loop with it, so the timer cannot fire
  * until the call returns; pass an `AsyncEntry` call where there is one. Neither
- * interrupts the native call itself. This bounds the *await*, letting the caller
- * report a useful error instead of appearing hung. That distinction matters for
+ * interrupts the native call itself: after the timeout is reported, a pending
+ * `AsyncEntry` request can keep the process alive until the wallet prompt is
+ * answered or dismissed. This bounds the *await*, letting the caller report a
+ * useful error instead of appearing hung. That distinction matters for
  * `doctor`, whose whole job is to explain what is wrong.
  */
 export function withKeyringTimeout<T>(label: string, timeoutMs: number, storeId: string, fn: () => T | Promise<T>): Promise<T> {

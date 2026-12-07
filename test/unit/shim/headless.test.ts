@@ -110,6 +110,11 @@ function headlessEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     env.SN_SDK_CREDENTIALS_DIR = join(dir, 'now-sdk');
     env.SN_SDK_KEY_SOURCE = 'env';
     env.SN_SDK_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    // 4.14.0 predates SN_SDK_KEY_SOURCE and always uses the keyring, and older SDKs
+    // and `doctor` read the legacy entry. No child may reach the real keyring, so
+    // @napi-rs/keyring is a stub that refuses every entry: to the SDK that reads as
+    // the locked keyring of a headless session.
+    env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ''} --require ${keyringStub}`.trim();
     return env;
 }
 
@@ -137,10 +142,23 @@ async function runHeadless(cmd: string, args: string[], env: NodeJS.ProcessEnv):
 
 let dir: string;
 let blobPath: string;
+let keyringStub: string;
 
 beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'sncs-headless-'));
     blobPath = join(dir, 'credentials.json');
+    keyringStub = join(dir, 'keyring-stub.cjs');
+    await writeFile(keyringStub, `'use strict';
+const Module = require('node:module');
+const load = Module._load;
+Module._load = function (request, ...rest) {
+    if (request === '@napi-rs/keyring') {
+        const refuse = () => { throw new Error('OS keyring unavailable (test stub)'); };
+        return { Entry: class { constructor() { refuse(); } }, AsyncEntry: class { constructor() { refuse(); } } };
+    }
+    return load.call(this, request, ...rest);
+};
+`);
 
     // A plaintext store keeps this test independent of systemd availability;
     // the encrypted backend has its own coverage.

@@ -230,6 +230,25 @@ describe('setPassword — the store-wipe guard', () => {
         expect((await readdir(dir)).filter((f) => f === 'credentials.json' || f.includes('.pending-'))).toEqual([]);
         expect(await vault.getPassword()).toBeNull();
     });
+
+    it('drops pending updates before the store, so a failed delete never leaves a partial store', async () => {
+        // If the blob went first, a delete that died in between would leave an update
+        // to be replayed onto an empty store: alias b back, alias a gone.
+        const store = new FileStore(blobPath);
+        await store.write(blobOf(oauth('a', 9999), { ...oauth('b', 9999), isDefault: false }));
+        const { writeFileAtomic } = await import('../../../src/store/atomicFile.js');
+        await writeFileAtomic(`${blobPath}.pending-123`, blobOf({ ...oauth('b', 19999), isDefault: false }));
+        const failing: ICredentialStore = {
+            id: 'file', writable: true, isAvailable: async () => true, describe: () => 'fixture',
+            read: () => store.read(), write: (blob, version) => store.write(blob, version),
+            delete: async () => { throw new Error('fixture: process died mid-delete'); },
+        };
+
+        await expect(makeVault(failing).deletePassword()).rejects.toThrow('mid-delete');
+
+        expect((await readdir(dir)).some((f) => f.includes('.pending-'))).toBe(false);
+        expect(Object.keys(JSON.parse((await makeVault(store).getPassword())!)).sort()).toEqual(['a', 'b']);
+    });
 });
 
 describe('pending updates and API contention', () => {

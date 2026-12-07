@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterAll } from '@jest/globals';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { access, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -295,7 +295,31 @@ describe('published sdk-cli compatibility', () => {
         // 4. The SDK's copy is byte-for-byte untouched, and the cleanup advice says
         //    what `now-sdk auth --delete all` takes with it.
         expect(await readFile(encrypted)).toEqual(before);
-        expect(imported.stdout).toContain('this deletes everything now-sdk stores on this host');
+        expect(imported.stdout).toContain('removes it together with its key and the OS keyring copy');
+    }, 600_000);
+
+    it(`recovers an unreadable store with a pending update through sdk-cli ${NEWEST_SDK}'s removeCredentials('all')`, async () => {
+        // The SDK's own `auth --delete all` path, wrapped by the shim: absorbing the
+        // pending update first would read the unreadable blob and fail before reset.
+        const { dir, consumerDir } = await consumerFor(NEWEST_SDK);
+        const storeDir = join(dir, 'delete-all');
+        await mkdir(storeDir, { recursive: true });
+        const blobPath = join(storeDir, 'credentials.json');
+        const env = sandboxEnv(blobPath, join(dir, 'delete-all.now-sdk'), await writeKeyringGuard(dir));
+        await writeFile(blobPath, '{not valid json', { mode: 0o600 });
+        await writeFile(`${blobPath}.pending-1-fixture`, JSON.stringify(ONE_ALIAS), { mode: 0o600 });
+
+        const script = join(consumerDir, 'delete-all.cjs');
+        await writeFile(script, `const shim = require('@sonisoft/sn-credstore');
+            shim.installKeyChainShim();
+            (async () => {
+                const auth = require('@servicenow/sdk-cli/dist/auth/index.js');
+                await auth.removeCredentials('all');
+                process.stdout.write('verified');
+            })().catch((error) => { console.error(error.code ?? error.message); process.exitCode = 1; });`);
+        const result = await execFileAsync(process.execPath, [script], { cwd: consumerDir, env, timeout: 30_000 });
+        expect(result.stdout).toContain('verified');
+        expect((await readdir(storeDir)).filter((f) => f === 'credentials.json' || f.includes('.pending-'))).toEqual([]);
     }, 600_000);
 
     it(`refuses references to sdk-cli ${NEWEST_SDK}'s own credential-store taken before the shim installed`, async () => {

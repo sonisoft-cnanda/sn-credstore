@@ -87,8 +87,12 @@ refuses (that copy can hold stale tokens and miss newer aliases) unless you pass
 `--allow-stale`. If your `now-sdk` runs with `SN_SDK_KEY_SOURCE=env`, set the same
 `SN_SDK_KEY_SOURCE` and `SN_SDK_ENCRYPTION_KEY` for the import.
 
-The SDK's copy is **left intact** as a rollback path. Pruning it is a separate,
-explicit step (`now-sdk auth --delete all`) — don't do it until you are happy.
+The SDK's copy is **left intact** as a rollback path. now-sdk's only way to prune
+it is `now-sdk auth --delete all`, and from 4.14 that deletes everything now-sdk
+stores on the host: `credentials.enc` (in every `SN_SDK_CREDENTIALS_DIR`, since they
+share one keyring key), the key and the old keyring entry. Run it only once nothing
+needs now-sdk's own credentials — never as cleanup after `--from keyring` while a
+`credentials.enc` exists, which that import did not copy.
 
 ### Verify
 

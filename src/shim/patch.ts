@@ -326,10 +326,15 @@ function installFileStoreTripwire(credentialStorePath: string): void {
     }
 }
 
-function keychainPathForSeam(path: string): string {
-    if (OAUTH_PATH_RE.test(path)) return path.replace(/OAuth[/\\]index\.js$/, 'keychain/index.js');
+/**
+ * The keychain module beside a seam, spelled with the seam path's own separator.
+ * It keys `transactionRequiredPaths` and the module-cache lookup, so it must equal
+ * the path Node caches the keychain under: on Windows that is all backslashes.
+ */
+export function keychainPathForSeam(path: string): string {
+    if (OAUTH_PATH_RE.test(path)) return path.replace(/OAuth([/\\])index\.js$/, 'keychain$1index.js');
     if (CREDENTIAL_STORE_PATH_RE.test(path)) return keychainPathForCredentialStore(path);
-    return path.replace(/index\.js$/, 'keychain/index.js');
+    return path.replace(/([/\\])index\.js$/, '$1keychain$1index.js');
 }
 
 function assertReviewedOperationSource(path: string): string {

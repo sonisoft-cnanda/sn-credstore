@@ -77,7 +77,9 @@ export function storageLayoutFor(keychainPath: string): StorageLayout {
  * Windows, miss that key, and silently drop the transaction requirement.
  */
 export function keychainPathForCredentialStore(credentialStorePath: string): string {
-    return credentialStorePath.replace(/credential-store[/\\]index\.js$/, 'keychain/index.js');
+    // Keep the path's own separator: Node caches a Windows module under
+    // `...\\auth\\keychain\\index.js`, and a mixed `\\keychain/index.js` key never matches it.
+    return credentialStorePath.replace(/credential-store([/\\])index\.js$/, 'keychain$1index.js');
 }
 
 /**

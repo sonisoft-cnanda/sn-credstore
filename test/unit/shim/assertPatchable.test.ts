@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertPatchable, KeyChainLike } from '../../../src/shim/patch.js';
+import { assertPatchable, KeyChainLike, keychainPathForSeam } from '../../../src/shim/patch.js';
 import { KNOWN_GOOD_VERSIONS } from '../../../src/shim/locateSdkCli.js';
 import { ShimPreconditionError, isCredentialStoreError } from '../../../src/errors.js';
 
@@ -129,5 +129,25 @@ describe('assertPatchable shape check', () => {
     it('refuses an export without a prototype', async () => {
         const path = await keychainPathForVersion('4.10.1');
         expect(() => assertPatchable(path, {} as KeyChainLike)).toThrow(ShimPreconditionError);
+    });
+});
+
+/**
+ * The keychain path derived from a seam keys transactionRequiredPaths and the
+ * module-cache lookup, so it must be the exact string Node caches the keychain
+ * under. A mixed `\\keychain/index.js` on Windows matches neither, and the
+ * captured-mutation guard silently never arms.
+ */
+describe('keychainPathForSeam', () => {
+    const roots = {
+        posix: '/p/node_modules/@servicenow/sdk-cli/dist/auth/',
+        windows: 'C:\\p\\node_modules\\@servicenow\\sdk-cli\\dist\\auth\\',
+    };
+    it.each(Object.entries(roots))('keeps %s separators for every seam', (_name, root) => {
+        const sep = root.endsWith('\\') ? '\\' : '/';
+        const keychain = `${root}keychain${sep}index.js`;
+        expect(keychainPathForSeam(`${root}index.js`)).toBe(keychain);
+        expect(keychainPathForSeam(`${root}OAuth${sep}index.js`)).toBe(keychain);
+        expect(keychainPathForSeam(`${root}credential-store${sep}index.js`)).toBe(keychain);
     });
 });

@@ -110,25 +110,30 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
         `\nImported ${imported} credential(s) into ${dest.describe()}\n` +
             `Verified ${Object.keys(verified).length} alias(es) readable.\n`,
     );
-    // `now-sdk auth --delete all` is the only removal now-sdk offers, and from 4.14
-    // it deletes credentials.enc, its key AND the legacy keyring entry together.
-    if (from === 'now-sdk') {
-        process.stdout.write(
-            'The now-sdk store was left intact as a rollback path; a bare `now-sdk` (without now-sdk-x) keeps using it.\n' +
-                'Once nothing needs it, remove it with: now-sdk auth --delete all (this deletes everything now-sdk ' +
-                'stores on this host).\n',
-        );
-    } else if (from === 'keyring') {
-        const sdkStore = new NowSdkFileSource();
-        process.stdout.write(
-            'The OS keyring copy was left intact as a rollback path; a bare `now-sdk` 4.13 or older keeps using it.\n' +
-                (sdkStore.exists()
-                    ? `Do not clean up with \`now-sdk auth --delete all\`: with now-sdk 4.14 or newer it also deletes ` +
-                      `${sdkStore.path} and its key, which hold credentials this import did not copy. Import those ` +
-                      'first with: sn-credstore import --from now-sdk\n'
-                    : 'Remove it later with: now-sdk auth --delete all (with now-sdk 4.14 or newer this also deletes ' +
-                      '~/.now-sdk/credentials.enc and its key).\n'),
-        );
-    }
+    if (from === 'keyring' || from === 'now-sdk') process.stdout.write(cleanupAdvice(from, new NowSdkFileSource()));
     return 0;
+}
+
+/**
+ * What to say about the copy an import left behind.
+ *
+ * `now-sdk auth --delete all` is the only removal now-sdk offers, and from 4.14
+ * it deletes credentials.enc, its key AND the legacy keyring entry together. The
+ * key is one keyring entry shared by every SN_SDK_CREDENTIALS_DIR, so an empty
+ * directory here does not prove nothing else depends on it. After a keyring
+ * import it is therefore never recommended, only warned about.
+ */
+export function cleanupAdvice(from: 'keyring' | 'now-sdk', sdkStore: Pick<NowSdkFileSource, 'exists' | 'path'>): string {
+    if (from === 'now-sdk') {
+        return 'The now-sdk store was left intact as a rollback path; a bare `now-sdk` (without now-sdk-x) keeps using it.\n' +
+            '`now-sdk auth --delete all` removes it together with its key and the OS keyring copy: run it only once ' +
+            'nothing on this host needs now-sdk\'s own credentials.\n';
+    }
+    return 'The OS keyring copy was left intact as a rollback path; a bare `now-sdk` 4.13 or older keeps using it.\n' +
+        'Leave it in place: with now-sdk 4.14 or newer, `now-sdk auth --delete all` also deletes the encrypted ' +
+        'credentials file and its key' +
+        (sdkStore.exists()
+            ? `, and ${sdkStore.path} holds credentials this import did not copy. Import those with: ` +
+              'sn-credstore import --from now-sdk\n'
+            : '.\n');
 }

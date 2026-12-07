@@ -293,12 +293,16 @@ export class CredentialVault {
      * behind would be absorbed back on the next read. They are deleted rather than
      * absorbed first, because absorbing reads the main blob — and deleting
      * everything is the recovery path for a blob that cannot be read.
+     *
+     * They go FIRST. A process that dies after removing the blob but before the
+     * updates would leave one to be replayed onto an empty store, resurrecting
+     * part of it; dying the other way round leaves the whole store as it was.
      */
     async deletePassword(): Promise<boolean> {
         return this.runTransaction(async () => {
-            const removed = await this.store.delete();
             const dir = dirname(this.options.blobPath);
             for (const entry of await this.pendingSidecars()) await deleteFileIfExists(join(dir, entry));
+            const removed = await this.store.delete();
             this.lastReadStore = null;
             return removed;
         }, 'delete', true, false);
