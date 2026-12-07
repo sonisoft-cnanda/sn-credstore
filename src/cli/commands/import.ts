@@ -12,6 +12,7 @@
  * Neither SDK copy is EVER modified or deleted here. They are the rollback path,
  * and removing them is a separate, explicit act.
  */
+import { dirname } from 'node:path';
 import { ResolvedConfig } from '../../config.js';
 import { KeyringStore } from '../../store/KeyringStore.js';
 import { NowSdkFileSource } from '../../store/NowSdkFileSource.js';
@@ -133,13 +134,19 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
  * depends on it: after a keyring import the command is never recommended, only
  * warned about. And wherever the shim is installed (now-sdk-x, the preload in
  * NODE_OPTIONS, a `now-sdk` alias) the same command deletes THIS store, so the
- * advice spells out the shim's off switch.
+ * advice spells out the shim's off switch. It also names the directory that was
+ * read: run in a shell without the SN_SDK_CREDENTIALS_DIR the import was given,
+ * it would delete a different file.
  */
+/** One shell word, whatever the path contains. */
+const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+
 export function cleanupAdvice(from: 'keyring' | 'now-sdk', sdkStore: Pick<NowSdkFileSource, 'exists' | 'path'>): string {
     if (from === 'now-sdk') {
         return 'The now-sdk store was left intact as a rollback path; a bare `now-sdk` (without now-sdk-x) keeps using it.\n' +
-            'To remove it once nothing on this host needs now-sdk\'s own credentials, run ' +
-            '`SN_CRED_STORE_DISABLE=1 now-sdk auth --delete all`. It deletes that file, the OS keyring copy and the ' +
+            'To remove it once nothing on this host needs now-sdk\'s own credentials, run exactly ' +
+            `\`SN_CRED_STORE_DISABLE=1 SN_SDK_CREDENTIALS_DIR=${shellQuote(dirname(sdkStore.path))} now-sdk auth --delete all\`. ` +
+            'It deletes that file, the OS keyring copy and the ' +
             'keyring encryption key (a key you supply in SN_SDK_ENCRYPTION_KEY is yours to discard). Never run it ' +
             'with sn-credstore active (now-sdk-x, or its preload in NODE_OPTIONS): it would delete this store instead.\n';
     }

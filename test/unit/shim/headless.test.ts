@@ -246,6 +246,14 @@ describe('headless session', () => {
         expect(out).not.toMatch(/No credentials stored/);
         expect(out).not.toContain('headlessfixture');
         expect(out).not.toContain('KEYRING_ENTRY_OPENED');
+        if (!hasNowSdk) return;
+        // Through the shim as the SDK uses it: an empty answer here ("No credentials
+        // found") would be the silent fallback, and its next write would wipe the store.
+        const wrapped = await runHeadless(process.execPath, [wrapper, 'auth', '--list'],
+            headlessEnv({ SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: unreadable }));
+        expect(wrapped).not.toContain('No credentials found');
+        expect(wrapped).not.toContain('headlessfixture');
+        expect(wrapped).not.toContain('KEYRING_ENTRY_OPENED');
     });
 
     (hasNowSdk ? it : it.skip)(

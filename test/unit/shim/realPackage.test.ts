@@ -334,7 +334,7 @@ describe('published sdk-cli compatibility', () => {
         // 4. The SDK's copy is byte-for-byte untouched, and the cleanup advice says
         //    what `now-sdk auth --delete all` takes with it.
         expect(await readFile(encrypted)).toEqual(before);
-        expect(imported.stdout).toContain('`SN_CRED_STORE_DISABLE=1 now-sdk auth --delete all`');
+        expect(imported.stdout).toContain(`\`SN_CRED_STORE_DISABLE=1 SN_SDK_CREDENTIALS_DIR='${sdkCredentialsDir}' now-sdk auth --delete all\``);
         expect(imported.stdout).toContain('it would delete this store instead');
     }, 600_000);
 

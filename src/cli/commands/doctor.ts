@@ -137,12 +137,16 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
     if (sdkStoreExists) {
         try {
             const { blob } = await sdkStore.read();
-            const sAliases = blob === null ? [] : Object.keys(parseKeyStore(blob) ?? {});
+            const parsed = blob === null ? {} : parseKeyStore(blob);
+            const sAliases = Object.keys(parsed ?? {});
             checks.push({
                 name: 'now-sdk 4.14+ drift',
                 ok: true,
-                detail: `${sdkStore.path} holds ${sAliases.length} alias(es): ${sAliases.join(', ') || '(none)'} — ` +
-                    'a bare `now-sdk` 4.14+ (without the wrapper) uses these; import with: sn-credstore import --from now-sdk',
+                // Decrypting is not the same as holding a keystore: import would refuse it.
+                detail: parsed === null
+                    ? `${sdkStore.path} decrypts, but does not hold a valid keystore; import --from now-sdk would refuse it`
+                    : `${sdkStore.path} holds ${sAliases.length} alias(es): ${sAliases.join(', ') || '(none)'} — ` +
+                      'a bare `now-sdk` 4.14+ (without the wrapper) uses these; import with: sn-credstore import --from now-sdk',
             });
         } catch (err) {
             checks.push({ name: 'now-sdk 4.14+ drift', ok: true, detail: `${sdkStore.path} present but unreadable here (${(err as Error).message})` });
