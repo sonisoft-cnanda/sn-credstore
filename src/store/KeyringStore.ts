@@ -1,23 +1,22 @@
 /**
- * Read-only view of the OS keyring the SDK normally uses.
+ * Read-only view of the OS keyring entry SDK releases up to 4.13 store
+ * credentials in (service `ServiceNow`, account `now-sdk`).
  *
  * This exists ONLY to migrate credentials out (and, via an explicit escape
  * hatch, to sync them back for rollback). It is never the active store — that
  * is the whole problem we are solving.
  *
- * @napi-rs/keyring is resolved lazily from the SDK's own node_modules rather
- * than declared as a dependency here: it is a native module, and this package
- * must stay installable for the `now-sdk-x` wrapper on hosts where a prebuild
- * may not exist. If the SDK is not installed, import simply is not available.
+ * SDK 4.14+ moved its credentials into ~/.now-sdk/credentials.enc and stopped
+ * updating this entry (it is kept, frozen, for older SDKs on the same host). Read
+ * that store with NowSdkFileSource instead.
  */
-import { createRequire } from 'node:module';
 import { ICredentialStore, StoreReadResult } from './ICredentialStore.js';
 import { ReadOnlyStoreError, StoreUnavailableError } from '../errors.js';
-import { findSdkCliCandidates } from '../shim/locateSdkCli.js';
 import { logger } from '../logger.js';
+import { SDK_KEYRING_SERVICE, SdkKeyringModule, loadSdkKeyring, withKeyringTimeout } from './sdkKeyring.js';
 
-/** Both hardcoded in the SDK at dist/auth/index.js:21 and keychain/index.js:7. */
-const SERVICE = 'ServiceNow';
+/** Hardcoded in the SDK at dist/auth/keychain/index.js. */
+const SERVICE = SDK_KEYRING_SERVICE;
 const ACCOUNT = 'now-sdk';
 
 /**
@@ -26,22 +25,10 @@ const ACCOUNT = 'now-sdk';
  */
 const DEFAULT_TIMEOUT_MS = 15_000;
 
-interface KeyringEntry {
-    getPassword(): string | null;
-    setPassword(password: string): void;
-    deletePassword(): boolean;
-}
-
-interface KeyringModule {
-    Entry: new (service: string, account: string) => KeyringEntry;
-}
-
 export class KeyringStore implements ICredentialStore {
     readonly id = 'keyring' as const;
     /** Deliberately false. Writes require the explicit escape hatch below. */
     readonly writable = false;
-
-    private cached: KeyringModule | null = null;
 
     constructor(
         private readonly timeoutMs: number = DEFAULT_TIMEOUT_MS,
@@ -49,64 +36,12 @@ export class KeyringStore implements ICredentialStore {
         private readonly allowWrite = false,
     ) {}
 
-    /** Resolve @napi-rs/keyring from whichever SDK tree we can see. */
-    private loadKeyring(): KeyringModule {
-        if (this.cached !== null) return this.cached;
-
-        const bases = findSdkCliCandidates().map((c) => c.packageRoot);
-        bases.push(process.cwd());
-
-        for (const base of bases) {
-            try {
-                const mod = createRequire(`${base}/`)('@napi-rs/keyring') as KeyringModule;
-                if (typeof mod?.Entry === 'function') {
-                    this.cached = mod;
-                    return mod;
-                }
-            } catch {
-                /* not visible from this base */
-            }
-        }
-
-        throw new StoreUnavailableError(
-            'could not load @napi-rs/keyring from any @servicenow/sdk-cli installation',
-            'The keyring backend is only used to import existing credentials. Install the ServiceNow SDK ' +
-                '(npm i -g @servicenow/sdk), or provision credentials directly: sn-credstore import --stdin',
-            { storeId: this.id },
-        );
+    private loadKeyring(): SdkKeyringModule {
+        return loadSdkKeyring(this.id);
     }
 
-    /**
-     * Bound any keyring call in time.
-     *
-     * The native call is synchronous, so this cannot actually interrupt a
-     * blocked D-Bus round trip — it bounds the *await*, letting the caller
-     * report a useful error instead of appearing hung. That distinction matters
-     * for `doctor`, whose whole job is to explain what is wrong.
-     */
     private withTimeout<T>(label: string, fn: () => T): Promise<T> {
-        return new Promise<T>((resolvePromise, rejectPromise) => {
-            const timer = setTimeout(() => {
-                rejectPromise(
-                    new StoreUnavailableError(
-                        `${label} timed out after ${this.timeoutMs}ms`,
-                        'The OS keyring is most likely locked and waiting on an interactive unlock prompt. ' +
-                            'Run this from a desktop session, or use a store that does not need one.',
-                        { storeId: this.id },
-                    ),
-                );
-            }, this.timeoutMs);
-            timer.unref?.();
-
-            try {
-                const value = fn();
-                clearTimeout(timer);
-                resolvePromise(value);
-            } catch (err) {
-                clearTimeout(timer);
-                rejectPromise(err);
-            }
-        });
+        return withKeyringTimeout(label, this.timeoutMs, this.id, fn);
     }
 
     async isAvailable(): Promise<boolean> {

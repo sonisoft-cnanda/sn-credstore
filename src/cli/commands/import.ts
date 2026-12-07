@@ -1,16 +1,20 @@
 /**
  * Migrate credentials into the store.
  *
- * Two sources:
- *   --from keyring : read the SDK's existing OS-keyring blob. Must run from a
- *                    desktop session, because the wallet will prompt.
+ * Three sources:
+ *   --from now-sdk : the store @servicenow/sdk >= 4.14 writes
+ *                    (~/.now-sdk/credentials.enc, key in the OS keyring or
+ *                    SN_SDK_ENCRYPTION_KEY). Usually a desktop session.
+ *   --from keyring : the OS-keyring blob SDK releases up to 4.13 write. Must run
+ *                    from a desktop session, because the wallet will prompt.
  *   --stdin        : a keystore JSON on stdin, for headless provisioning.
  *
- * The keyring copy is NEVER deleted here. It is the rollback path, and removing
- * it is a separate, explicit act.
+ * Neither SDK copy is EVER modified or deleted here. They are the rollback path,
+ * and removing them is a separate, explicit act.
  */
 import { ResolvedConfig } from '../../config.js';
 import { KeyringStore } from '../../store/KeyringStore.js';
+import { NowSdkFileSource } from '../../store/NowSdkFileSource.js';
 import { createStore } from '../../store/StoreFactory.js';
 import { parseKeyStore, KeyStore } from '../../types.js';
 import { vaultFor } from '../../api.js';
@@ -40,8 +44,8 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
     const from = flagValue(argv, '--from');
     const fromStdin = hasFlag(argv, '--stdin');
 
-    if (!fromStdin && from !== 'keyring') {
-        process.stderr.write('sn-credstore import: specify --from keyring or --stdin\n');
+    if (!fromStdin && from !== 'keyring' && from !== 'now-sdk') {
+        process.stderr.write('sn-credstore import: specify --from now-sdk, --from keyring, or --stdin\n');
         return 2;
     }
 
@@ -49,7 +53,24 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
     let sourceBlob: string | null;
     if (fromStdin) {
         sourceBlob = (await readStdin()).trim() || null;
+    } else if (from === 'now-sdk') {
+        const sdkStore = new NowSdkFileSource({ timeoutMs: 25_000 });
+        process.stderr.write(`Reading ${sdkStore.describe()} — this may prompt for your wallet password.\n`);
+        sourceBlob = (await sdkStore.read()).blob;
     } else {
+        // A 4.14+ now-sdk migrates the keyring blob into credentials.enc on its
+        // first run and never writes the keyring entry again. Importing the
+        // keyring copy then would quietly bring in stale tokens and miss every
+        // alias added since, so refuse unless asked explicitly.
+        const sdkStore = new NowSdkFileSource();
+        if (sdkStore.exists() && !hasFlag(argv, '--allow-stale')) {
+            process.stderr.write(
+                `${sdkStore.path} exists: a now-sdk 4.14 or newer has taken over these credentials, and the OS ` +
+                    'keyring copy is no longer updated.\nImport the current copy with: sn-credstore import --from now-sdk\n' +
+                    'To import the older keyring copy anyway, add --allow-stale.\n',
+            );
+            return 2;
+        }
         const keyring = new KeyringStore(25_000);
         process.stderr.write('Reading the OS keyring — this may prompt for your wallet password.\n');
         sourceBlob = (await keyring.read()).blob;
@@ -89,10 +110,10 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
         `\nImported ${imported} credential(s) into ${dest.describe()}\n` +
             `Verified ${Object.keys(verified).length} alias(es) readable.\n`,
     );
-    if (from === 'keyring') {
+    if (from === 'keyring' || from === 'now-sdk') {
         process.stdout.write(
-            'The OS keyring copy was left intact as a rollback path. ' +
-                'Remove it later with: now-sdk auth --delete all\n',
+            `The ${from === 'keyring' ? 'OS keyring' : 'now-sdk'} copy was left intact as a rollback path; a bare ` +
+                '`now-sdk` (without now-sdk-x) keeps using it. Remove it later with: now-sdk auth --delete all\n',
         );
     }
     return 0;

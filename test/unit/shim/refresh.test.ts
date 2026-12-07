@@ -39,6 +39,14 @@ function credential(alias: string, remaining: number, isDefault = false): Stored
  * release that ships this same source needs no edit here.
  */
 const AUTH_WITHOUT_CSRF_CONVERSION = 'f59db643397f587a02c60d705877c5e5227e2298550f3142aab358b78912d0ae';
+/** The reviewed auth source that stores through dist/auth/credential-store (4.14.0+). */
+const AUTH_WITH_CREDENTIAL_STORE = 'feb1b5f30c698fe83ecfc4cb140e3c1994f9f4e397b699ef849ecc7a51137f94';
+const AUTH_BEFORE_4_12 = 'b30fa90d9b440818499699249f5585fb143ec273665a80a008e4996c94ae58b1';
+
+/** A dependency the patched path must never touch: any property read fails the test. */
+function unreachable(name: string): unknown {
+    return new Proxy({}, { get: (_target, property) => { throw new Error(`${name}.${String(property)} reached`); } });
+}
 
 describe('reviewed SDK refresh boundary', () => {
     it.each([...KNOWN_GOOD_VERSIONS])('preserves auth semantics in published SDK %s', async version => {
@@ -55,17 +63,16 @@ describe('reviewed SDK refresh boundary', () => {
         const authSource = await readFile(authPath, 'utf8');
         const oauthSource = await readFile(oauthPath, 'utf8');
         const authHash = createHash('sha256').update(authSource).digest('hex');
-        expect([
-            'b30fa90d9b440818499699249f5585fb143ec273665a80a008e4996c94ae58b1',
-            AUTH_WITHOUT_CSRF_CONVERSION,
-        ]).toContain(authHash);
+        expect([AUTH_BEFORE_4_12, AUTH_WITHOUT_CSRF_CONVERSION, AUTH_WITH_CREDENTIAL_STORE]).toContain(authHash);
         expect(['1a8a9623bff7cb3ad0bc76b00c7394b1386d3dd31ac00101916df33dd24da39f',
             'ee0c69264c990395f32d1e3206e5c5e0202d8d85207dd8db08d779748caf35bd'])
             .toContain(createHash('sha256').update(oauthSource).digest('hex'));
         let refreshes = 0;
         let failRefresh = false;
         let omitRefreshToken = false;
-        const logger = { info: (): void => {}, error: (): void => {} };
+        const logger = { info: (): void => {}, error: (): void => {}, warn: (): void => {}, debug: (): void => {} };
+        const keyring = req(fixture.keyringPath) as { getConstructionCount: () => number };
+        const keyringConstructions = keyring.getConstructionCount();
         const oauth = evaluate(oauthSource, { '../../logger': { logger }, './CodeGrant': {
             oAuthClient: async () => ({ refresh: async () => {
                 refreshes++;
@@ -78,7 +85,25 @@ describe('reviewed SDK refresh boundary', () => {
             constructor(public readonly url: URL, private readonly resolver: () => Promise<unknown>) {}
             resolve(): Promise<unknown> { return this.resolver(); }
         }
-        const auth = evaluate(authSource, { '../logger': { logger }, './keychain': keychain,
+        // Storage seam: the keychain itself (<= 4.13), or credential-store (4.14+),
+        // whose storage internals must be unreachable once its exports are replaced.
+        const storage: Record<string, unknown> = { './keychain': keychain };
+        if (authHash === AUTH_WITH_CREDENTIAL_STORE) {
+            const credentialStorePath = join(fixture.packageRoot, 'dist/auth/credential-store/index.js');
+            const credentialStore = evaluate(await readFile(credentialStorePath, 'utf8'), {
+                '@inquirer/prompts': unreachable('@inquirer/prompts'), '../../logger': { logger }, '../keychain': keychain,
+                './crypto': unreachable('crypto'), './file-store': unreachable('file-store'),
+                // 4.14.0 constructs its key provider at load; nothing may call it afterwards.
+                './key-provider': {
+                    KEY_ENV_VAR: 'SN_SDK_ENCRYPTION_KEY',
+                    OsKeyringProvider: class { getKey(): never { throw new Error('key provider reached'); } },
+                    getActiveKeyProvider: (): never => { throw new Error('key provider reached'); },
+                },
+            });
+            expect(patchSdkOperationModule(credentialStorePath, credentialStore, config)).toBe(true);
+            storage['./credential-store'] = credentialStore;
+        }
+        const auth = evaluate(authSource, { '../logger': { logger }, ...storage,
             '@servicenow/sdk-api': { LazyCredential }, '@servicenow/sdk-api/credentials': { LazyCredential }, './OAuth': oauth,
             './OAuth/ClientCredentials': {}, './basic-auth': {}, 'tough-cookie': {} });
         // Capture before patching: core's ESM import can already hold this function.
@@ -91,7 +116,7 @@ describe('reviewed SDK refresh boundary', () => {
             await writeFile(blobPath, JSON.stringify({ selected: credential('selected', remaining, true), unused: credential('unused', -100) }), { mode: 0o600 });
         };
         await seed(950);
-        if (authHash === AUTH_WITHOUT_CSRF_CONVERSION) {
+        if (authHash !== AUTH_BEFORE_4_12) {
             // 4.12.0+ removed the SDK's OAuth-to-CSRF/cookie conversion. The
             // credential provider now consumes the same stored shape directly
             // and returns a bearer credential; no CSRF request is owned by this
@@ -131,5 +156,7 @@ describe('reviewed SDK refresh boundary', () => {
         await writeFile(blobPath, 'corrupt fixture', { mode: 0o600 });
         await expect(getCredentials('selected')).rejects.toMatchObject({ code: 'STORE_CORRUPT' });
         expect((await readFile(blobPath, 'utf8'))).toBe('corrupt fixture');
+        // Every path above went through the vault; the OS keyring was never opened.
+        expect(keyring.getConstructionCount()).toBe(keyringConstructions);
     }, 120000);
 });

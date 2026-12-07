@@ -1,52 +1,165 @@
 import { describe, it, expect, beforeEach, afterAll } from '@jest/globals';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { runInNewContext } from 'node:vm';
 import { loadConfig } from '../../../src/config.js';
-import { KNOWN_GOOD_VERSIONS } from '../../../src/shim/locateSdkCli.js';
-import { assertPatchable, patchKeyChainModule, resetVaultForTesting } from '../../../src/shim/patch.js';
+import { listAliases } from '../../../src/api.js';
+import { KNOWN_GOOD_VERSIONS, storageLayoutFor } from '../../../src/shim/locateSdkCli.js';
+import { assertPatchable, patchKeyChainModule, patchSdkOperationModule, resetVaultForTesting } from '../../../src/shim/patch.js';
 import { ensureSdkCliFixture } from '../../helpers/sdkCliFixture.js';
 
-const REVIEWED_KEYCHAIN_SHA256 = '1de3ae85c2f856931d3528982a5a5419f9788b0053f77239c8a9a0f587d3e129';
+/** keychain/index.js is byte-identical across every reviewed release of a storage layout. */
+const REVIEWED_KEYCHAIN_SHA256 = {
+    keychain: '1de3ae85c2f856931d3528982a5a5419f9788b0053f77239c8a9a0f587d3e129',
+    'credential-store': '60f0da92d479e085820970a1601bfc7750631c6ad005dfd024cdcb55989988d6',
+} as const;
+/** The bootstrap-order tests install these published releases in full, one per storage layout. */
+const KEYCHAIN_LAYOUT_SDK = '4.13.6';
+const NEWEST_SDK = '4.14.4';
+
 const dirs: string[] = [];
 const execFileAsync = promisify(execFile);
 
 beforeEach(() => resetVaultForTesting());
 afterAll(async () => Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }))));
 
-describe('published sdk-cli compatibility', () => {
-    it('supports every fresh-process bootstrap order with the packed package', async () => {
-        const dir = await mkdtemp(join(tmpdir(), 'sncs-bootstrap-'));
-        dirs.push(dir);
-        const packDir = join(dir, 'pack');
-        const consumerDir = join(dir, 'consumer');
-        await mkdir(packDir);
-        await mkdir(consumerDir);
-        const packed = await execFileAsync('npm', ['pack', '--pack-destination', packDir], {
+const ONE_ALIAS = {
+    fixturealias: {
+        isDefault: true,
+        alias: 'fixturealias',
+        creds: { instanceUrl: 'https://fixture.invalid', type: 'basic', username: 'fixture', password: 'fabricated' },
+    },
+};
+const TWO_ALIASES = {
+    ...ONE_ALIAS,
+    secondfixture: {
+        isDefault: false,
+        alias: 'secondfixture',
+        creds: { instanceUrl: 'https://second.invalid', type: 'basic', username: 'fixture', password: 'fabricated' },
+    },
+};
+
+/**
+ * Environment for a child process that loads a real, fully installed SDK.
+ *
+ * Belt and braces on top of the shim: with an env-supplied key and a run-owned
+ * credentials dir, a 4.14+ SDK that slipped past the patch writes into this sandbox
+ * (and the test then fails on its assertions) rather than into the developer's
+ * keyring or ~/.now-sdk. No D-Bus session means no Secret Service for older SDKs.
+ */
+function sandboxEnv(blobPath: string, sdkCredentialsDir: string, keyringGuard: string): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        SN_CRED_STORE: 'file',
+        SN_CRED_STORE_PATH: blobPath,
+        SN_SDK_CREDENTIALS_DIR: sdkCredentialsDir,
+        SN_SDK_KEY_SOURCE: 'env',
+        SN_SDK_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+        NODE_OPTIONS: `--require ${keyringGuard}`,
+    };
+    // The SDK deliberately makes removeCredentials a no-op under test. These are
+    // fresh real-package integration processes, not mocked SDK units, so exercise
+    // the production branch.
+    for (const key of ['NODE_ENV', 'DBUS_SESSION_BUS_ADDRESS', 'SN_CRED_STORE_DISABLE']) delete env[key];
+    return env;
+}
+
+/**
+ * Preloaded into every child: @napi-rs/keyring resolves to a stub, so no code path
+ * can reach the developer's real OS keyring, and a process that so much as opens an
+ * entry exits non-zero. The SDK's KeyChain swallows errors, hence the exit check
+ * rather than relying on the throw.
+ */
+const KEYRING_GUARD = `'use strict';
+const Module = require('node:module');
+let reached = 0;
+const load = Module._load;
+Module._load = function (request, ...rest) {
+    if (request === '@napi-rs/keyring') {
+        return { Entry: class { constructor() { reached++; throw new Error('OS keyring reached'); } } };
+    }
+    return load.call(this, request, ...rest);
+};
+process.on('exit', () => {
+    if (reached > 0) { process.stderr.write('OS keyring reached ' + reached + ' time(s)\\n'); process.exitCode = 1; }
+});
+`;
+
+async function writeKeyringGuard(dir: string): Promise<string> {
+    const guard = join(dir, 'keyring-guard.cjs');
+    await writeFile(guard, KEYRING_GUARD);
+    return guard;
+}
+
+let packed: Promise<string> | undefined;
+/** `npm pack` this package once per run. */
+function packedTarball(): Promise<string> {
+    packed ??= (async () => {
+        const packDir = await mkdtemp(join(tmpdir(), 'sncs-pack-'));
+        dirs.push(packDir);
+        const result = await execFileAsync('npm', ['pack', '--pack-destination', packDir], {
             cwd: resolve(process.cwd()),
             timeout: 120_000,
         });
-        const tarball = join(packDir, packed.stdout.trim().split('\n').at(-1)!);
-        const npmEnv = { ...process.env };
-        // npm exports the user's global allow-scripts setting into npm-run
-        // children. npm 11 rejects that option for a project-scoped install
-        // even when --ignore-scripts is explicit, so keep the fixture isolated
-        // from user configuration.
-        delete npmEnv.npm_config_allow_scripts;
-        await execFileAsync('npm', [
-            'install', '--userconfig=/dev/null', '--ignore-scripts', '--no-audit', '--no-fund',
-            '@servicenow/sdk-cli@4.13.3', tarball,
-        ], { cwd: consumerDir, env: npmEnv, timeout: 120_000 });
-        const nestedDir = join(consumerDir, 'nested');
-        await mkdir(nestedDir);
-        await execFileAsync('npm', [
-            'install', '--userconfig=/dev/null', '--ignore-scripts', '--no-audit', '--no-fund',
-            '@servicenow/sdk-cli@4.13.3',
-        ], { cwd: nestedDir, env: npmEnv, timeout: 120_000 });
+        return join(packDir, result.stdout.trim().split('\n').at(-1)!);
+    })();
+    return packed;
+}
+
+const consumers = new Map<string, Promise<{ dir: string; consumerDir: string; nestedDir: string }>>();
+/** A consumer project with the published sdk-cli and the packed shim installed, plus a nested copy. */
+function consumerFor(version: string): Promise<{ dir: string; consumerDir: string; nestedDir: string }> {
+    let consumer = consumers.get(version);
+    if (consumer === undefined) {
+        consumer = (async () => {
+            const dir = await mkdtemp(join(tmpdir(), `sncs-bootstrap-${version}-`));
+            dirs.push(dir);
+            const consumerDir = join(dir, 'consumer');
+            const nestedDir = join(consumerDir, 'nested');
+            await mkdir(nestedDir, { recursive: true });
+            const npmEnv = { ...process.env };
+            // npm exports the user's global allow-scripts setting into npm-run
+            // children. npm 11 rejects that option for a project-scoped install
+            // even when --ignore-scripts is explicit, so keep the fixture isolated
+            // from user configuration.
+            delete npmEnv.npm_config_allow_scripts;
+            const install = ['install', '--userconfig=/dev/null', '--ignore-scripts', '--no-audit', '--no-fund'];
+            await execFileAsync('npm', [...install, `@servicenow/sdk-cli@${version}`, await packedTarball()],
+                { cwd: consumerDir, env: npmEnv, timeout: 180_000 });
+            await execFileAsync('npm', [...install, `@servicenow/sdk-cli@${version}`],
+                { cwd: nestedDir, env: npmEnv, timeout: 180_000 });
+            return { dir, consumerDir, nestedDir };
+        })();
+        consumers.set(version, consumer);
+    }
+    return consumer;
+}
+
+/** Evaluate a published CommonJS source with an explicit dependency map. */
+function evaluate(source: string, dependencies: Record<string, unknown>): Record<string, unknown> {
+    const exports: Record<string, unknown> = {};
+    runInNewContext(source, { exports, process, Buffer,
+        require: (name: string): unknown => {
+            if (!(name in dependencies)) throw new Error(`Unexpected SDK dependency: ${name}`);
+            return dependencies[name];
+        },
+    });
+    return exports;
+}
+
+/** A dependency the patched path must never touch: any property read fails the test. */
+function unreachable(name: string): unknown {
+    return new Proxy({}, { get: (_target, property) => { throw new Error(`${name}.${String(property)} reached`); } });
+}
+
+describe('published sdk-cli compatibility', () => {
+    it.each([KEYCHAIN_LAYOUT_SDK, NEWEST_SDK])('supports every fresh-process bootstrap order with the packed package (sdk-cli %s)', async (version) => {
+        const { dir, consumerDir, nestedDir } = await consumerFor(version);
 
         const operationBody = `
             const expectedPath = process.env.SN_CRED_STORE_PATH;
@@ -98,7 +211,7 @@ describe('published sdk-cli compatibility', () => {
             ['register-first.mjs', `import '@sonisoft/sn-credstore/register';\nimport * as auth from '@servicenow/sdk-cli/dist/auth/index.js';\n${operationBody}`, []],
             // Node snapshots named CommonJS exports before the later register
             // module can replace mutation functions in this order. Reads remain
-            // safe through the patched prototype; captured mutations must fail
+            // safe through the patched storage seam; captured mutations must fail
             // closed, while the current CommonJS exports remain transactional.
             ['auth-first.mjs', `import * as auth from '@servicenow/sdk-cli/dist/auth/index.js';\nimport '@sonisoft/sn-credstore/register';\n${authFirstBody}`, []],
             ['dynamic.mjs', `await import('@sonisoft/sn-credstore/register');\nconst auth = await import('@servicenow/sdk-cli/dist/auth/index.js');\n${operationBody}`, []],
@@ -116,31 +229,75 @@ describe('published sdk-cli compatibility', () => {
             })().catch((error) => { console.error(error.message); process.exitCode = 1; });`, []],
         ];
 
+        const keyringGuard = await writeKeyringGuard(dir);
         for (const [name, source, nodeArgs] of scripts) {
             const script = join(consumerDir, name);
             const blobPath = join(dir, `${name}.credentials.json`);
+            const sdkCredentialsDir = join(dir, `${name}.now-sdk`);
             await writeFile(script, source);
-            const env = { ...process.env, SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: blobPath };
-            // The SDK deliberately makes removeCredentials a no-op under test.
-            // This is a fresh real-package integration process, not a mocked SDK
-            // unit, so exercise the production branch.
-            delete env.NODE_ENV;
             const result = await execFileAsync(process.execPath, [...nodeArgs, script], {
                 cwd: consumerDir,
-                env,
+                env: sandboxEnv(blobPath, sdkCredentialsDir, keyringGuard),
                 timeout: 30_000,
             });
             expect(result.stdout.trimEnd().endsWith('verified')).toBe(true);
             expect(`${result.stdout}\n${result.stderr}`).not.toMatch(/fabricated|refresh_token|access_token/i);
+            // The SDK's own 4.14+ store was never written: everything went to the vault.
+            await expect(access(join(sdkCredentialsDir, 'credentials.enc'))).rejects.toMatchObject({ code: 'ENOENT' });
         }
-    }, 300_000);
+    }, 600_000);
+
+    it(`imports what the published sdk-cli ${NEWEST_SDK} wrote, without modifying it`, async () => {
+        const { dir, consumerDir } = await consumerFor(NEWEST_SDK);
+        const blobPath = join(dir, 'import.credentials.json');
+        const sdkCredentialsDir = join(dir, 'import.now-sdk');
+        const env = sandboxEnv(blobPath, sdkCredentialsDir, await writeKeyringGuard(dir));
+        // The guard trips: opening any keyring entry fails the process, even when the error is swallowed.
+        const probe = join(consumerDir, 'keyring-guard-probe.cjs');
+        await writeFile(probe, `try { new (require('@napi-rs/keyring').Entry)('ServiceNow', 'now-sdk'); } catch {}`);
+        await expect(execFileAsync(process.execPath, [probe], { cwd: consumerDir, env, timeout: 30_000 }))
+            .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('OS keyring reached') });
+
+        // 1. The real SDK, WITHOUT the shim, writes its own encrypted store.
+        const writer = join(consumerDir, 'write-now-sdk-store.cjs');
+        await writeFile(writer, `(async () => {
+            const auth = require('@servicenow/sdk-cli/dist/auth/index.js');
+            const fabricated = {type:'basic',instanceUrl:'https://fixture.invalid',username:'fixture',password:'fabricated'};
+            await auth.storeCredentials('first', fabricated, true);
+            await auth.storeCredentials('second', {...fabricated, instanceUrl:'https://second.invalid'}, false);
+            process.stdout.write('written');
+        })().catch((error) => { console.error(error.message); process.exitCode = 1; });`);
+        const written = await execFileAsync(process.execPath, [writer], { cwd: consumerDir, env, timeout: 60_000 });
+        expect(written.stdout).toContain('written');
+        const encrypted = join(sdkCredentialsDir, 'credentials.enc');
+        const before = await readFile(encrypted);
+
+        const cli = join(process.cwd(), 'bin', 'sn-credstore.js');
+        // 2. The keyring blob is no longer the SDK's copy once credentials.enc exists.
+        await expect(execFileAsync(process.execPath, [cli, 'import', '--from', 'keyring'], { env, timeout: 30_000 }))
+            .rejects.toMatchObject({ code: 2 });
+        // 3. --from now-sdk imports both aliases with the default intact.
+        const imported = await execFileAsync(process.execPath, [cli, 'import', '--from', 'now-sdk'], { env, timeout: 30_000 });
+        expect(`${imported.stdout}\n${imported.stderr}`).not.toMatch(/fabricated/);
+        const config = { ...loadConfig(), store: 'file' as const, disabled: false, blobPath };
+        const { path, aliases } = await listAliases(config);
+        expect(path).toBe(blobPath);
+        expect(aliases.map((a) => [a.alias, a.isDefault])).toEqual([['first', true], ['second', false]]);
+        // 4. The SDK's copy is byte-for-byte untouched.
+        expect(await readFile(encrypted)).toEqual(before);
+    }, 600_000);
 
     it.each([...KNOWN_GOOD_VERSIONS])('patches the real published package %s', async (version) => {
         const fixture = await ensureSdkCliFixture(version);
         const pkg = JSON.parse(await readFile(join(fixture.packageRoot, 'package.json'), 'utf8')) as { version: string };
         expect(pkg.version).toBe(version);
+        const layout = storageLayoutFor(fixture.keychainPath);
         const seam = await readFile(fixture.keychainPath);
-        expect(createHash('sha256').update(seam).digest('hex')).toBe(REVIEWED_KEYCHAIN_SHA256);
+        expect(createHash('sha256').update(seam).digest('hex')).toBe(REVIEWED_KEYCHAIN_SHA256[layout]);
+        if (layout === 'credential-store') {
+            await verifyCredentialStoreLayout(fixture.packageRoot, fixture.keyringPath, version);
+            return;
+        }
 
         const req = createRequire(join(fixture.base, 'fixture.cjs'));
         const mod = req(fixture.keychainPath) as { KeyChain: new () => KeyChainInstance };
@@ -159,35 +316,10 @@ describe('published sdk-cli compatibility', () => {
         const dir = await mkdtemp(join(tmpdir(), `sncs-real-${version}-`));
         dirs.push(dir);
         const blobPath = join(dir, 'credentials.json');
-        const oneAlias = JSON.stringify({
-            fixturealias: {
-                isDefault: true,
-                alias: 'fixturealias',
-                creds: {
-                    instanceUrl: 'https://fixture.invalid',
-                    type: 'basic',
-                    username: 'fixture',
-                    password: 'fabricated',
-                },
-            },
-        });
-        await writeFile(blobPath, oneAlias, { mode: 0o600 });
+        await writeFile(blobPath, JSON.stringify(ONE_ALIAS), { mode: 0o600 });
         expect(patchKeyChainModule(fixture.keychainPath, mod, { ...loadConfig(), store: 'file', disabled: false, blobPath })).toBe(true);
         expect(JSON.parse((await instance.getPassword()) ?? '{}')).toHaveProperty('fixturealias');
-        const twoAliases = JSON.stringify({
-            ...JSON.parse(oneAlias),
-            secondfixture: {
-                isDefault: false,
-                alias: 'secondfixture',
-                creds: {
-                    instanceUrl: 'https://second.invalid',
-                    type: 'basic',
-                    username: 'fixture',
-                    password: 'fabricated',
-                },
-            },
-        });
-        await instance.setPassword(twoAliases);
+        await instance.setPassword(JSON.stringify(TWO_ALIASES));
         expect(JSON.parse(await readFile(blobPath, 'utf8'))).toHaveProperty('secondfixture');
         expect((await stat(blobPath)).mode & 0o777).toBe(0o600);
         expect(await instance.deletePassword()).toBe(true);
@@ -196,8 +328,85 @@ describe('published sdk-cli compatibility', () => {
     }, 120_000);
 });
 
+/**
+ * 4.14+: KeyChain becomes a tripwire and credential-store's real source is routed
+ * through the vault.
+ *
+ * Runs on a private copy of the package: Node's module cache is shared by the test
+ * files in a worker, and a prototype or transaction flag set by another file would
+ * hide exactly what this needs to see.
+ */
+async function verifyCredentialStoreLayout(packageRoot: string, keyringPath: string, version: string): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), `sncs-real-${version}-`));
+    dirs.push(dir);
+    const root = join(dir, 'node_modules', '@servicenow', 'sdk-cli');
+    const privateKeyring = join(dir, 'node_modules', '@napi-rs', 'keyring');
+    await cp(packageRoot, root, { recursive: true });
+    await cp(keyringPath, privateKeyring, { recursive: true });
+    const keychainPath = join(root, 'dist', 'auth', 'keychain', 'index.js');
+    const credentialStorePath = join(root, 'dist', 'auth', 'credential-store', 'index.js');
+
+    const req = createRequire(join(dir, 'fixture.cjs'));
+    const mod = req(keychainPath) as { KeyChain: KeyChainClass };
+    const keyring = req(privateKeyring) as { getConstructionCount: () => number };
+    for (const method of TRIPWIRE_METHODS) expect(typeof mod.KeyChain.prototype[method]).toBe('function');
+    expect(() => assertPatchable(keychainPath, mod.KeyChain)).not.toThrow();
+
+    const blobPath = join(dir, 'credentials.json');
+    const config = { ...loadConfig(), store: 'file' as const, disabled: false, blobPath };
+    expect((await listAliases(config)).path).toBe(blobPath);
+    const constructions = keyring.getConstructionCount();
+
+    // KeyChain is the encryption-key provider in this layout: every method refuses.
+    expect(patchKeyChainModule(keychainPath, mod, config)).toBe(true);
+    const key = new mod.KeyChain('ServiceNow', 'now-sdk-credentials-key');
+    for (const method of TRIPWIRE_METHODS) {
+        await expect((key[method] as () => Promise<unknown>)()).rejects.toMatchObject({ code: 'SHIM_PRECONDITION_FAILED' });
+    }
+
+    // credential-store's published source, with its storage internals unreachable.
+    const store = evaluate(await readFile(credentialStorePath, 'utf8'), {
+        '@inquirer/prompts': unreachable('@inquirer/prompts'), '../../logger': { logger: {} }, '../keychain': mod,
+        './crypto': unreachable('crypto'), './file-store': unreachable('file-store'),
+        // 4.14.0 constructs its key provider at load; nothing may call it afterwards.
+        './key-provider': {
+            KEY_ENV_VAR: 'SN_SDK_ENCRYPTION_KEY',
+            OsKeyringProvider: class { getKey(): never { throw new Error('key provider reached'); } },
+            getActiveKeyProvider: (): never => { throw new Error('key provider reached'); },
+        },
+    }) as unknown as CredentialStoreExports;
+    expect(patchSdkOperationModule(credentialStorePath, store, config)).toBe(true);
+    expect(patchSdkOperationModule(credentialStorePath, store, config)).toBe(false);
+
+    expect(await store.hasStoredData()).toBe(false);
+    expect(await store.read()).toBeUndefined();
+    await writeFile(blobPath, JSON.stringify(ONE_ALIAS), { mode: 0o600 });
+    expect(await store.read()).toHaveProperty('fixturealias');
+    await store.write(TWO_ALIASES);
+    expect(JSON.parse(await readFile(blobPath, 'utf8'))).toHaveProperty('secondfixture');
+    expect((await stat(blobPath)).mode & 0o777).toBe(0o600);
+    expect(await store.hasStoredData()).toBe(true);
+    await store.reset();
+    await expect(access(blobPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(keyring.getConstructionCount()).toBe(constructions);
+}
+
+const TRIPWIRE_METHODS = ['getPassword', 'setPassword', 'deletePassword', 'getSecret', 'setSecret'] as const;
+
 interface KeyChainInstance {
     getPassword(): Promise<string | null>;
     setPassword(password: string): Promise<void>;
     deletePassword(): Promise<boolean>;
+}
+
+type KeyChainClass = {
+    new (service: string, account?: string): KeyChainInstance & { getSecret(): Promise<unknown>; setSecret(secret: Uint8Array): Promise<void> };
+    prototype: Record<(typeof TRIPWIRE_METHODS)[number], unknown>;
+};
+
+interface CredentialStoreExports {
+    read(): Promise<unknown>;
+    write(store: unknown): Promise<void>;
+    hasStoredData(): Promise<boolean>;
+    reset(): Promise<void>;
 }

@@ -19,6 +19,8 @@ for version in "$@"; do
 
     export SN_CRED_STORE=file
     export SN_CRED_STORE_PATH="$store_path"
+    # SDK 4.14+ keeps its own store in credentials.enc; keep both runs off ~/.now-sdk.
+    export SN_SDK_CREDENTIALS_DIR="$work/now-sdk-$version"
     reported_path="$(node ./bin/sn-credstore.js doctor --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).config.blobPath))")"
     if [[ "$reported_path" != "$store_path" ]]; then
         echo "sdk $version: refusing to run; sandbox path mismatch" >&2
@@ -34,6 +36,10 @@ for version in "$@"; do
     wrapped_has_fixture=false
     grep -q "$fixture_alias" "$stock_out" && stock_has_fixture=true
     grep -q "$fixture_alias" "$wrapped_out" && wrapped_has_fixture=true
+    if [[ -e "$SN_SDK_CREDENTIALS_DIR/credentials.enc" ]]; then
+        echo "sdk $version: the SDK wrote its own credential store; the shim did not redirect storage" >&2
+        exit 1
+    fi
     if [[ "$stock_has_fixture" != false || "$wrapped_has_fixture" != true ]]; then
         echo "sdk $version: stock_has_fixture=$stock_has_fixture wrapped_has_fixture=$wrapped_has_fixture path_verified=true" >&2
         exit 1

@@ -39,19 +39,23 @@ if (!baseline || !allowlisted.includes(baseline)) {
 const out = option('--out') ?? mkdtempSync(join(tmpdir(), `sdk-review-${version}-`));
 const work = mkdtempSync(join(tmpdir(), 'sdk-review-pkgs-'));
 
-// The files the shim patches or whose shape it relies on.
+// The files the shim patches or whose shape it relies on. credential-store exists from
+// 4.14.0; in that layout the shim replaces its exports and turns KeyChain into a tripwire.
 const SEAMS = [
     'dist/auth/keychain/index.js',
     'dist/auth/index.js',
     'dist/auth/OAuth/index.js',
+    'dist/auth/credential-store/index.js',
     'dist/auth/index.d.ts',
     'dist/auth/keychain/index.d.ts',
+    'dist/auth/credential-store/index.d.ts',
 ];
 // Anything that reads or writes stored credentials. A changed or new file matching this
 // needs a human read even when the seams themselves are unchanged.
-const CREDENTIAL_STORAGE = /\bKeyChain\b|keychain|storeCredentials|updateCredentials|removeCredentials|updateDefaultCredential|getParsedCredentials|setPassword|getPassword|deletePassword/;
-// A new direct route to the keyring outside dist/auth would bypass the shim entirely.
-const KEYCHAIN_CALLER = /\bKeyChain\b|@napi-rs\/keyring|require\(["'][^"']*keychain["']\)|getParsedCredentials/;
+const CREDENTIAL_STORAGE = /\bKeyChain\b|keychain|credential-store|credentialStore|storeCredentials|updateCredentials|removeCredentials|updateDefaultCredential|getParsedCredentials|setPassword|getPassword|deletePassword|getSecret|setSecret|hasStoredData/;
+// A new direct route to the keyring, or to the 4.14+ credential-store internals, outside
+// dist/auth would bypass the shim entirely.
+const KEYCHAIN_CALLER = /\bKeyChain\b|@napi-rs\/keyring|require\(["'][^"']*(?:keychain|credential-store|key-provider|file-store)[^"']*["']\)|getParsedCredentials|credentials\.enc|now-sdk-credentials-key/;
 
 const diffs = [];
 function writeDiff(label, a, b) {
@@ -85,12 +89,14 @@ try {
     const seams = SEAMS.map((file) => {
         const c = sha256(join(cand, file));
         const b = sha256(join(base, file));
-        let accepted = c !== null && c === b;
+        // Absent from both (credential-store before 4.14) is not a change.
+        let accepted = c === b;
         if (file === 'dist/auth/index.js') accepted = reviewed.auth.includes(c);
         if (file === 'dist/auth/OAuth/index.js') accepted = reviewed.oauth.includes(c);
+        if (file === 'dist/auth/credential-store/index.js') accepted = c === null ? b === null : reviewed.credentialStore.includes(c);
         if (!accepted) {
             reasons.push(`${file} differs from reviewed source`);
-            writeDiff(`seam/${file}`, join(base, file), join(cand, file));
+            writeDiff(`seam/${file}`, b === null ? '/dev/null' : join(base, file), c === null ? '/dev/null' : join(cand, file));
         }
         return { file, sha256: c, baselineSha256: b, sameAsBaseline: c === b, accepted };
     });

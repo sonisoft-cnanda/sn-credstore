@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,8 +13,11 @@ const directory = await mkdtemp(join(tmpdir(), 'sn-auth-contention-'));
 const blobPath = join(directory, 'credentials.json');
 const sdkHome = process.env.SN_SDK_HOME && resolve(process.env.SN_SDK_HOME);
 if (!sdkHome) throw new Error('Set SN_SDK_HOME to an installed SDK.');
+// The SDK's own 4.14+ store is sandboxed too (see verify-oauth-refresh.mjs).
+const sdkCredentialsDir = join(directory, 'now-sdk');
 const env = { ...process.env, SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: blobPath,
-    SN_CRED_STORE_LOCK_TIMEOUT_MS: '60000', SN_SDK_HOME: sdkHome, REVIEW_ROOT: root };
+    SN_CRED_STORE_LOCK_TIMEOUT_MS: '60000', SN_SDK_HOME: sdkHome, REVIEW_ROOT: root,
+    SN_SDK_CREDENTIALS_DIR: sdkCredentialsDir, SN_SDK_KEY_SOURCE: 'env', SN_SDK_ENCRYPTION_KEY: randomBytes(32).toString('base64') };
 for (const key of ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'NODE_ENV',
     'SN_SDK_SESSION_TOKEN', 'SN_SDK_SESSION_BEARER_TOKEN', 'SN_SDK_NODE_ENV', 'SN_CRED_STORE_DISABLE']) delete env[key];
 assert.equal((await listAliases({ store: 'file', blobPath, systemdKey: 'host', allowPlaintext: true, lockTimeoutMs: 60000, disabled: false })).path, blobPath);
@@ -99,6 +103,8 @@ try {
     await run("(async()=>{const lazy=await auth.credentialProvider('selected');await auth.getCredentials('selected');await lazy.getHeaders();})().catch(()=>{process.exitCode=1});");
     assert.equal(refreshes, 2);
     process.stdout.write('PASS: lazy credentials created before rotation reuse the persisted token\n');
+    await assert.rejects(readdir(sdkCredentialsDir), { code: 'ENOENT' });
+    process.stdout.write('PASS: the SDK\'s own credential store was never written\n');
 } finally {
     releaseRefresh();
     for (const child of children) child.kill('SIGKILL');

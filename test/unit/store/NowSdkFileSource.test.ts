@@ -1,0 +1,227 @@
+import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { createCipheriv, randomBytes } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+    NOW_SDK_KEY_ACCOUNT,
+    NowSdkFileSource,
+    decodeNowSdkCredentialsFile,
+    nowSdkCredentialsPath,
+} from '../../../src/store/NowSdkFileSource.js';
+import type { SdkKeyringModule } from '../../../src/store/sdkKeyring.js';
+
+/** The plaintext is the same keystore JSON the <= 4.13 keyring entry held. */
+const KEYSTORE = JSON.stringify({
+    fixture: {
+        isDefault: true,
+        alias: 'fixture',
+        creds: { instanceUrl: 'https://fixture.invalid', type: 'basic', username: 'fixture', password: 'fabricated' },
+    },
+});
+
+let dir: string;
+let caseNumber = 0;
+
+beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'sncs-now-sdk-'));
+});
+
+afterAll(async () => {
+    await rm(dir, { recursive: true, force: true });
+});
+
+// --- minimal CBOR encoder for exactly the shape cbor2 emits for the SDK ----------
+
+function head(major: number, value: number): Buffer {
+    if (value < 24) return Buffer.from([(major << 5) | value]);
+    if (value < 0x100) return Buffer.from([(major << 5) | 24, value]);
+    if (value < 0x10000) return Buffer.from([(major << 5) | 25, value >> 8, value & 0xff]);
+    const out = Buffer.alloc(5);
+    out[0] = (major << 5) | 26;
+    out.writeUInt32BE(value, 1);
+    return out;
+}
+const text = (s: string): Buffer => Buffer.concat([head(3, Buffer.byteLength(s)), Buffer.from(s)]);
+const bytes = (b: Uint8Array): Buffer => Buffer.concat([head(2, b.length), b]);
+function cborMap(fields: Array<[string, Buffer]>): Buffer {
+    return Buffer.concat([head(5, fields.length), ...fields.flatMap(([k, v]) => [text(k), v])]);
+}
+
+/** Encrypt like the SDK's crypto.js: AES-256-GCM, 12-byte IV, tag appended to data. */
+function encryptFile(key: Uint8Array, plaintext: string, version = 1): Buffer {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, iv);
+    const data = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final(), cipher.getAuthTag()]);
+    return cborMap([['version', head(0, version)], ['iv', bytes(iv)], ['data', bytes(data)]]);
+}
+
+/** A run-owned credentials dir, with or without a file in it. */
+async function sdkDir(file?: Buffer): Promise<string> {
+    const credentialsDir = join(dir, `case-${++caseNumber}`);
+    await mkdir(credentialsDir);
+    if (file !== undefined) await writeFile(join(credentialsDir, 'credentials.enc'), file, { mode: 0o600 });
+    return credentialsDir;
+}
+
+/**
+ * A fake @napi-rs/keyring that only knows the SDK's key entry. It has no write or
+ * delete methods at all, so a reader that tried to change the keyring would throw.
+ */
+function fakeKeyring(secret: Uint8Array | null | Error): SdkKeyringModule & { opened: string[] } {
+    const opened: string[] = [];
+    class Entry {
+        constructor(service: string, account: string) { opened.push(`${service}/${account}`); }
+        getSecret(): number[] | null {
+            if (secret instanceof Error) throw secret;
+            return secret === null ? null : Array.from(secret);
+        }
+    }
+    return { Entry: Entry as unknown as SdkKeyringModule['Entry'], opened };
+}
+
+/** Fails the test if the keyring is opened at all. */
+const noKeyring: SdkKeyringModule = {
+    Entry: class { constructor() { throw new Error('keyring opened'); } } as unknown as SdkKeyringModule['Entry'],
+};
+
+describe('nowSdkCredentialsPath', () => {
+    it('follows SN_SDK_CREDENTIALS_DIR, and treats an empty value as unset like the SDK does', () => {
+        expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '/x/y' })).toBe('/x/y/credentials.enc');
+        expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '' })).toBe(join(homedir(), '.now-sdk', 'credentials.enc'));
+        expect(nowSdkCredentialsPath({})).toBe(join(homedir(), '.now-sdk', 'credentials.enc'));
+    });
+});
+
+describe('NowSdkFileSource with the key in the OS keyring', () => {
+    it('reads a 4.14.2+ file (key stored as base64 text)', async () => {
+        const key = randomBytes(32);
+        const credentialsDir = await sdkDir(encryptFile(key, KEYSTORE));
+        const keyring = fakeKeyring(Buffer.from(key.toString('base64'), 'utf8'));
+        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring });
+        await expect(source.read()).resolves.toEqual({ blob: KEYSTORE });
+        expect(keyring.opened).toEqual([`ServiceNow/${NOW_SDK_KEY_ACCOUNT}`]);
+    });
+
+    it('reads a 4.14.0 file (key stored as raw bytes)', async () => {
+        const key = randomBytes(32);
+        const credentialsDir = await sdkDir(encryptFile(key, KEYSTORE));
+        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring: fakeKeyring(key) });
+        await expect(source.read()).resolves.toEqual({ blob: KEYSTORE });
+    });
+
+    it('never modifies the file', async () => {
+        const key = randomBytes(32);
+        const file = encryptFile(key, KEYSTORE);
+        const credentialsDir = await sdkDir(file);
+        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring: fakeKeyring(key) });
+        await source.read();
+        await expect(source.read()).resolves.toEqual({ blob: KEYSTORE });
+        expect(await readFile(join(credentialsDir, 'credentials.enc'))).toEqual(file);
+    });
+
+    it('reports no file as empty without opening the keyring', async () => {
+        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: await sdkDir() }, keyring: noKeyring });
+        expect(source.exists()).toBe(false);
+        await expect(source.read()).resolves.toEqual({ blob: null });
+    });
+
+    it('refuses, rather than reporting empty, when the file exists but its key does not', async () => {
+        const credentialsDir = await sdkDir(encryptFile(randomBytes(32), KEYSTORE));
+        for (const absent of [null, new Error('No matching entry found in secure storage')]) {
+            const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring: fakeKeyring(absent) });
+            await expect(source.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('not in the OS keyring') });
+        }
+    });
+
+    it('keeps a locked keyring distinct from a missing key', async () => {
+        const credentialsDir = await sdkDir(encryptFile(randomBytes(32), KEYSTORE));
+        const keyring = fakeKeyring(new Error('Platform secure storage failure: prompt dismissed'));
+        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring });
+        await expect(source.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('OS keyring read failed') });
+    });
+
+    it('refuses a key the 4.14.0 binary-secret bug corrupted', async () => {
+        const credentialsDir = await sdkDir(encryptFile(randomBytes(32), KEYSTORE));
+        const mangled = Buffer.from('�'.repeat(20), 'utf8');
+        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring: fakeKeyring(mangled) });
+        await expect(source.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('malformed') });
+    });
+
+    it('reports the wrong key as a decrypt failure', async () => {
+        const credentialsDir = await sdkDir(encryptFile(randomBytes(32), KEYSTORE));
+        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring: fakeKeyring(randomBytes(32)) });
+        await expect(source.read()).rejects.toMatchObject({ code: 'STORE_DECRYPT_FAILED' });
+    });
+});
+
+describe('NowSdkFileSource with SN_SDK_KEY_SOURCE=env', () => {
+    it('reads with SN_SDK_ENCRYPTION_KEY and never opens the keyring', async () => {
+        const key = randomBytes(32);
+        const credentialsDir = await sdkDir(encryptFile(key, KEYSTORE));
+        const source = new NowSdkFileSource({
+            env: { SN_SDK_CREDENTIALS_DIR: credentialsDir, SN_SDK_KEY_SOURCE: 'env', SN_SDK_ENCRYPTION_KEY: ` ${key.toString('base64')}\n` },
+            keyring: noKeyring,
+        });
+        await expect(source.read()).resolves.toEqual({ blob: KEYSTORE });
+        expect(source.describe()).toContain('SN_SDK_ENCRYPTION_KEY');
+    });
+
+    it.each([
+        ['empty', '', 'is empty'],
+        ['not 32 bytes', randomBytes(16).toString('base64'), 'base64-encoded 32-byte'],
+        ['not canonical base64', `${randomBytes(32).toString('base64').slice(0, -1)}!`, 'base64-encoded 32-byte'],
+    ])('refuses an env key that is %s', async (_name, value, message) => {
+        const credentialsDir = await sdkDir(encryptFile(randomBytes(32), KEYSTORE));
+        const source = new NowSdkFileSource({
+            env: { SN_SDK_CREDENTIALS_DIR: credentialsDir, SN_SDK_KEY_SOURCE: 'env', SN_SDK_ENCRYPTION_KEY: value },
+            keyring: noKeyring,
+        });
+        await expect(source.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining(message) });
+    });
+
+    it('refuses an unknown key source', async () => {
+        const credentialsDir = await sdkDir(encryptFile(randomBytes(32), KEYSTORE));
+        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir, SN_SDK_KEY_SOURCE: 'vault' }, keyring: noKeyring });
+        await expect(source.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('"vault"') });
+    });
+});
+
+describe('decodeNowSdkCredentialsFile', () => {
+    const iv = randomBytes(12);
+    const data = randomBytes(40);
+
+    it('accepts the fields in any order', () => {
+        const file = cborMap([['data', bytes(data)], ['iv', bytes(iv)], ['version', head(0, 1)]]);
+        const decoded = decodeNowSdkCredentialsFile(file);
+        expect(decoded.version).toBe(1);
+        expect(Buffer.from(decoded.iv)).toEqual(iv);
+        expect(Buffer.from(decoded.data)).toEqual(data);
+    });
+
+    it('decodes long byte strings (two-byte lengths)', () => {
+        const long = randomBytes(1000);
+        const decoded = decodeNowSdkCredentialsFile(cborMap([['version', head(0, 1)], ['iv', bytes(iv)], ['data', bytes(long)]]));
+        expect(Buffer.from(decoded.data)).toEqual(long);
+    });
+
+    it.each([
+        ['empty', Buffer.alloc(0)],
+        ['truncated', encryptFile(randomBytes(32), KEYSTORE).subarray(0, 30)],
+        ['trailing bytes', Buffer.concat([encryptFile(randomBytes(32), KEYSTORE), Buffer.from([0])])],
+        ['not a map', bytes(data)],
+        ['a non-text key', Buffer.concat([head(5, 1), head(0, 1), head(0, 1)])],
+        ['an unexpected value type', cborMap([['version', head(0, 1)], ['iv', text('not bytes')], ['data', bytes(data)]])],
+        ['a short IV', cborMap([['version', head(0, 1)], ['iv', bytes(iv.subarray(0, 8))], ['data', bytes(data)]])],
+        ['data shorter than the tag', cborMap([['version', head(0, 1)], ['iv', bytes(iv)], ['data', bytes(data.subarray(0, 15))]])],
+        ['no version', cborMap([['iv', bytes(iv)], ['data', bytes(data)]])],
+        ['plain JSON', Buffer.from(KEYSTORE)],
+    ])('refuses %s as corrupt', (_name, file) => {
+        expect(() => decodeNowSdkCredentialsFile(file)).toThrow(expect.objectContaining({ code: 'STORE_CORRUPT' }));
+    });
+
+    it('refuses a newer format version without calling it corrupt', () => {
+        const file = cborMap([['version', head(0, 2)], ['iv', bytes(iv)], ['data', bytes(data)]]);
+        expect(() => decodeNowSdkCredentialsFile(file)).toThrow(expect.objectContaining({ code: 'STORE_UNAVAILABLE' }));
+    });
+});

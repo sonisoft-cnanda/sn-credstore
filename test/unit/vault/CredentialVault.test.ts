@@ -73,6 +73,37 @@ describe('getPassword — null means empty only', () => {
     });
 });
 
+describe('hasStoredData — gates the SDK 4.14+ `auth --delete all` recovery path', () => {
+    it('is false only for a genuinely empty store', async () => {
+        const store = new FileStore(blobPath);
+        expect(await makeVault(store).hasStoredData()).toBe(false);
+        await store.write(blobOf(oauth('a', 3600)));
+        expect(await makeVault(store).hasStoredData()).toBe(true);
+    });
+
+    it('is true for a blob that would fail validation, without quarantining it', async () => {
+        const store = new FileStore(blobPath);
+        await store.write('{not json at all');
+        expect(await makeVault(store).hasStoredData()).toBe(true);
+        expect((await readdir(dir)).some((f) => f.includes('.corrupt.'))).toBe(false);
+    });
+
+    it('is true when the backend cannot read at all, so the reset still runs', async () => {
+        const unreadable: ICredentialStore = {
+            id: 'systemd-creds',
+            writable: true,
+            isAvailable: async () => true,
+            read: async (): Promise<StoreReadResult> => {
+                throw new Error('decryption failed');
+            },
+            write: async () => 'v1',
+            delete: async () => true,
+            describe: () => 'unreadable',
+        };
+        expect(await makeVault(unreadable).hasStoredData()).toBe(true);
+    });
+});
+
 describe('setPassword — the store-wipe guard', () => {
     it('refuses a write that would drop aliases without an explicit delete', async () => {
         const store = new FileStore(blobPath);

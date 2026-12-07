@@ -3,7 +3,7 @@
  * `host` field retained by older stores. Current SDK shape source of truth:
  *   node_modules/@servicenow/sdk-cli/dist/auth/index.d.ts
  *
- * Verified through @servicenow/sdk-cli 4.13.3. The keychain and stored auth
+ * Verified through @servicenow/sdk-cli 4.14.4. The keychain and stored auth
  * types remain byte-identical across the supported releases. Reviewed auth
  * deltas include the authorization scope/error-message changes and 4.12+'s
  * direct OAuth bearer credential path; none changes the stored Creds shape.

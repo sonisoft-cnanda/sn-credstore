@@ -14,7 +14,7 @@
  * candidates and the diagnostics for `doctor`.
  */
 import Module, { createRequire } from 'node:module';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readFileSync, existsSync } from 'node:fs';
 
 /**
@@ -42,25 +42,86 @@ export const KEYCHAIN_SUBPATH = '@servicenow/sdk-cli/dist/auth/keychain/index.js
 /** Matches the keychain module regardless of which node_modules tree it is in. */
 export const KEYCHAIN_PATH_RE = /@servicenow[/\\]sdk-cli[/\\]dist[/\\]auth[/\\]keychain[/\\]index\.js$/;
 
+/** Matches the 4.14+ credential-store module, the storage seam in that layout. */
+export const CREDENTIAL_STORE_PATH_RE = /@servicenow[/\\]sdk-cli[/\\]dist[/\\]auth[/\\]credential-store[/\\]index\.js$/;
+
 /**
- * Versions whose keychain shape we have actually inspected.
+ * Where an sdk-cli release keeps the credential blob.
+ *
+ * - `keychain` (<= 4.13): KeyChain IS the store. One keyring entry
+ *   (`ServiceNow`/`now-sdk`) holds the whole JSON blob, so get/set/deletePassword
+ *   are the seam.
+ * - `credential-store` (>= 4.14): dist/auth/credential-store/index.js encrypts the
+ *   same JSON blob into ~/.now-sdk/credentials.enc and keeps only the AES key in
+ *   the keyring (`ServiceNow`/`now-sdk-credentials-key`). KeyChain is now ALSO the
+ *   key provider — `deletePassword` deletes the key — so redirecting it to the
+ *   vault would be actively destructive. The seam is credential-store's
+ *   read/write/hasStoredData/reset instead.
+ *
+ * Decided by what is on disk next to the keychain module, not by a version
+ * comparison, so a layout change can never be inferred from a version number.
+ */
+export type StorageLayout = 'keychain' | 'credential-store';
+
+export function storageLayoutFor(keychainPath: string): StorageLayout {
+    const credentialStore = join(dirname(dirname(keychainPath)), 'credential-store', 'index.js');
+    return existsSync(credentialStore) ? 'credential-store' : 'keychain';
+}
+
+/**
+ * dist/auth/credential-store/index.js -> dist/auth/keychain/index.js of the same package.
+ *
+ * Spelled exactly as patch.ts derives the keychain path from auth/index.js and
+ * OAuth/index.js (a `keychain/index.js` suffix replacement), because the result is a
+ * key into the shim's per-package transaction set: `path.join` would use `\` on
+ * Windows, miss that key, and silently drop the transaction requirement.
+ */
+export function keychainPathForCredentialStore(credentialStorePath: string): string {
+    return credentialStorePath.replace(/credential-store[/\\]index\.js$/, 'keychain/index.js');
+}
+
+/**
+ * Versions whose storage seam we have actually inspected.
  *
  * Deliberately an allowlist rather than a range: the patch replaces method
  * bodies wholesale, so an unreviewed version could change semantics under us
  * without any signal. Better to refuse and be told than to silently mispatch.
  *
- * The keychain seam in every listed release through 4.13.3 is byte-identical (sha256
- * 1de3ae85c2f856931d3528982a5a5419f9788b0053f77239c8a9a0f587d3e129).
+ * The newest reviewed release is 4.14.4.
+ *
+ * keychain layout: the keychain seam in every listed release up to 4.13.6 is
+ * byte-identical (sha256 1de3ae85c2f856931d3528982a5a5419f9788b0053f77239c8a9a0f587d3e129).
  * 4.12.0's auth module removes the old OAuth-to-CSRF session conversion but
  * preserves the keychain mutations and refresh boundary wrapped here; 4.12.1,
- * 4.12.2, 4.13.0 and 4.13.3 ship that same auth/OAuth source (hashes f59db643… /
- * ee0c6926…). 4.13.x's only auth change is interactive MFA in the basic-auth UI
- * session login (basic-auth/UISession.js, mfa-code-prompt.js), which never
- * reaches the keychain or the stored credential shape.
- * The registry never published 4.11.1, 4.13.1 or 4.13.2; 4.9.1 and 4.10.0 remain
- * unlisted because they were not reviewed, not by oversight.
+ * 4.12.2, 4.13.0, 4.13.3 and 4.13.6 ship that same auth/OAuth source (hashes
+ * f59db643… / ee0c6926…). 4.13.x's only auth change is interactive MFA in the
+ * basic-auth UI session login (basic-auth/UISession.js, mfa-code-prompt.js), which
+ * never reaches the keychain or the stored credential shape.
+ *
+ * credential-store layout (4.14.0+, reviewed by hand — the review script reports
+ * `seams-changed` against any keychain-layout baseline, as it should): auth/index.js
+ * (feb1b5f3…) differs from 4.13.x only in routing getParsedCredentials and the
+ * three mutations through credentialStore.read/write/hasStoredData/reset; the
+ * refresh boundary and the stored JSON shape are unchanged, and OAuth/index.js is
+ * still ee0c6926…. keychain/index.js (60f0da92…) gains an account parameter and
+ * getSecret/setSecret for the encryption key. credential-store/index.js is
+ * 114fbe76… in 4.14.0 and ed0e784f… in 4.14.2–4.14.4 (an env-supplied key source
+ * and a refusal to overwrite an unreadable file); both export the same four
+ * functions and the shim replaces all four, so neither release's storage internals
+ * — including 4.14.0's raw-key bug on Secret Service backends that are not
+ * binary-safe — are reachable while the shim is installed. No module outside
+ * dist/auth, in sdk-cli or in @servicenow/sdk, references the keychain,
+ * credential-store or key-provider modules.
+ *
+ * review-sdk-version.mjs verdicts, release by release: 4.13.6 is `identical` to
+ * 4.13.3 (every dist/auth file byte-identical); 4.14.0 (vs 4.13.6) and 4.14.2 (vs
+ * 4.14.0, key-provider.js) are `seams-changed` and were the hand review above;
+ * 4.14.3 and 4.14.4 are `identical` to 4.14.2. No release adds a keychain or
+ * credential-store caller outside dist/auth.
+ * The registry never published 4.11.1, 4.13.1, 4.13.2, 4.13.4, 4.13.5 or 4.14.1;
+ * 4.9.1 and 4.10.0 remain unlisted because they were not reviewed, not by oversight.
  */
-export const KNOWN_GOOD_VERSIONS = new Set(['4.9.0', '4.9.2', '4.10.1', '4.11.0', '4.11.2', '4.12.0', '4.12.1', '4.12.2', '4.13.0', '4.13.3']);
+export const KNOWN_GOOD_VERSIONS = new Set(['4.9.0', '4.9.2', '4.10.1', '4.11.0', '4.11.2', '4.12.0', '4.12.1', '4.12.2', '4.13.0', '4.13.3', '4.13.6', '4.14.0', '4.14.2', '4.14.3', '4.14.4']);
 
 export interface SdkCliCandidate {
     keychainPath: string;

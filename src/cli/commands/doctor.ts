@@ -8,7 +8,8 @@ import { ResolvedConfig, SYSTEMD_CRED_NAME } from '../../config.js';
 import { createStore, probeAll } from '../../store/StoreFactory.js';
 import { detectSystemdUserCredsSupport } from '../../store/systemdSupport.js';
 import { KeyringStore } from '../../store/KeyringStore.js';
-import { findSdkCliCandidates, KNOWN_GOOD_VERSIONS } from '../../shim/locateSdkCli.js';
+import { NowSdkFileSource } from '../../store/NowSdkFileSource.js';
+import { findSdkCliCandidates, KNOWN_GOOD_VERSIONS, storageLayoutFor } from '../../shim/locateSdkCli.js';
 import { PATCHED_ENV_VAR } from '../../shim/patch.js';
 import { parseKeyStore } from '../../types.js';
 import { describeProblems, findCredentialProblems } from '../../validate.js';
@@ -43,7 +44,8 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
         checks.push({
             name: `sdk-cli ${c.version ?? 'unknown'}`,
             ok: known,
-            detail: `${c.packageRoot}${known ? '' : '  <-- NOT in the verified list; the shim will refuse it'}`,
+            detail: `${c.packageRoot} (${storageLayoutFor(c.keychainPath)} layout)` +
+                `${known ? '' : '  <-- NOT in the verified list; the shim will refuse it'}`,
         });
     }
     if (candidates.length === 0) {
@@ -126,8 +128,26 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
         checks.push({ name: 'systemd-creds key', ok: true, detail: `--with-key=${config.systemdKey}, --name=${SYSTEMD_CRED_NAME}` });
     }
 
-    // Drift: a non-preloaded `now-sdk` still reads and writes the OS keyring, so
-    // the two stores can diverge silently. Report it rather than pretend.
+    // Drift: a non-preloaded `now-sdk` still reads and writes its own store, so
+    // the two can diverge silently. Report it rather than pretend. Which store
+    // that is depends on its version: 4.14+ uses credentials.enc and freezes the
+    // keyring blob once credentials.enc exists; older releases use the keyring blob.
+    const sdkStore = new NowSdkFileSource({ timeoutMs: 5000 });
+    const sdkStoreExists = sdkStore.exists();
+    if (sdkStoreExists) {
+        try {
+            const { blob } = await sdkStore.read();
+            const sAliases = blob === null ? [] : Object.keys(parseKeyStore(blob) ?? {});
+            checks.push({
+                name: 'now-sdk 4.14+ drift',
+                ok: true,
+                detail: `${sdkStore.path} holds ${sAliases.length} alias(es): ${sAliases.join(', ') || '(none)'} — ` +
+                    'a bare `now-sdk` 4.14+ (without the wrapper) uses these; import with: sn-credstore import --from now-sdk',
+            });
+        } catch (err) {
+            checks.push({ name: 'now-sdk 4.14+ drift', ok: true, detail: `${sdkStore.path} present but unreadable here (${(err as Error).message})` });
+        }
+    }
     try {
         const keyring = new KeyringStore(5000);
         if (await keyring.isAvailable()) {
@@ -140,7 +160,9 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
                     kAliases.length === 0
                         ? 'keyring is empty'
                         : `keyring still holds ${kAliases.length} alias(es): ${kAliases.join(', ')} — ` +
-                          `a bare \`now-sdk\` (without the wrapper) would use these instead`,
+                          (sdkStoreExists
+                              ? 'a frozen pre-4.14 copy; only a bare `now-sdk` older than 4.14 would use it'
+                              : 'a bare `now-sdk` (without the wrapper) would use these instead'),
             });
         }
     } catch (err) {

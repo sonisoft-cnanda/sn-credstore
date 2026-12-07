@@ -256,6 +256,32 @@ export class CredentialVault {
         }
     }
 
+    /**
+     * Whether anything is stored, without parsing or locking.
+     *
+     * Backs the 4.14+ SDK's `credentialStore.hasStoredData()`, which gates
+     * `auth --delete all`. That command is the recovery path for an unreadable
+     * store, so this must answer even when the blob would fail validation — hence
+     * the raw store and no keystore parse. A pending sidecar counts as data: it is a
+     * write that has not landed yet.
+     *
+     * A store that cannot be read at all (systemd-creds refusing to decrypt after a
+     * machine change, a corrupt file) also answers `true`, as the SDK's own check
+     * does for an unreadable key: something is there, and `false` would turn the
+     * recovery command into a silent no-op. The deletion that follows reports any
+     * real backend failure itself.
+     */
+    async hasStoredData(): Promise<boolean> {
+        try {
+            const { blob } = await this.store.read();
+            if (blob !== null) return true;
+        } catch (error: unknown) {
+            logger.debug(`hasStoredData: store unreadable (${(error as Error).message}); reporting data present`);
+            return true;
+        }
+        return (await this.pendingSidecars()).length > 0;
+    }
+
     /** Delete the complete store under the same lock used by refresh and writes. */
     async deletePassword(): Promise<boolean> {
         return this.withTransaction(async () => {

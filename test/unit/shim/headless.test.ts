@@ -98,6 +98,12 @@ function headlessEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     // spawned CLI makes `auth --list` report "No credentials found" no matter
     // what the store holds — which looks exactly like the bug under test.
     delete env.NODE_ENV;
+
+    // SDK 4.14+ keeps its own store in ~/.now-sdk/credentials.enc. Stock `now-sdk`
+    // runs here without the shim, so keep it off the developer's real store.
+    env.SN_SDK_CREDENTIALS_DIR = join(dir, 'now-sdk');
+    delete env.SN_SDK_KEY_SOURCE;
+    delete env.SN_SDK_ENCRYPTION_KEY;
     return env;
 }
 
