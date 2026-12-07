@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { createCipheriv, randomBytes } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -94,6 +94,39 @@ describe('nowSdkCredentialsPath', () => {
 });
 
 describe('NowSdkFileSource with the key in the OS keyring', () => {
+    it('uses the promise API when the keyring has one, so a locked wallet times out', async () => {
+        const key = randomBytes(32);
+        const credentialsDir = await sdkDir(encryptFile(key, KEYSTORE));
+        const asyncKeyring = (getSecret: () => Promise<Uint8Array | undefined>): SdkKeyringModule => ({
+            Entry: noKeyring.Entry,
+            AsyncEntry: class { getSecret = getSecret; } as unknown as SdkKeyringModule['AsyncEntry'],
+        });
+        const unlocked = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir },
+            keyring: asyncKeyring(async () => Buffer.from(key.toString('base64'), 'utf8')) });
+        await expect(unlocked.read()).resolves.toEqual({ blob: KEYSTORE });
+
+        // A wallet waiting on its unlock prompt never answers; the read still ends.
+        const locked = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, timeoutMs: 50,
+            keyring: asyncKeyring(() => new Promise(() => {})) });
+        await expect(locked.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('timed out') });
+
+        const absent = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir },
+            keyring: asyncKeyring(async () => undefined) });
+        await expect(absent.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('not in the OS keyring') });
+    });
+
+    (process.getuid?.() === 0 ? it.skip : it)('treats a file it cannot look for as present, not missing', async () => {
+        // The stale-keyring guard opens on exists() === false, so only ENOENT may say so.
+        const credentialsDir = await sdkDir(encryptFile(randomBytes(32), KEYSTORE));
+        await chmod(credentialsDir, 0o000);
+        try {
+            expect(new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring: noKeyring }).exists()).toBe(true);
+        } finally {
+            await chmod(credentialsDir, 0o700);
+        }
+        expect(new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: join(credentialsDir, 'missing') }, keyring: noKeyring }).exists()).toBe(false);
+    });
+
     it('reads a 4.14.2+ file (key stored as base64 text)', async () => {
         const key = randomBytes(32);
         const credentialsDir = await sdkDir(encryptFile(key, KEYSTORE));
@@ -180,10 +213,14 @@ describe('NowSdkFileSource with SN_SDK_KEY_SOURCE=env', () => {
         await expect(source.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining(message) });
     });
 
-    it('refuses an unknown key source', async () => {
+    it('refuses an unknown key source without echoing it', async () => {
+        // A CI configuration that assigned the key itself to the wrong variable.
+        const misplacedKey = randomBytes(32).toString('base64');
         const credentialsDir = await sdkDir(encryptFile(randomBytes(32), KEYSTORE));
-        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir, SN_SDK_KEY_SOURCE: 'vault' }, keyring: noKeyring });
-        await expect(source.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('"vault"') });
+        const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir, SN_SDK_KEY_SOURCE: misplacedKey }, keyring: noKeyring });
+        const error = await source.read().then(() => undefined, (err: unknown) => err as { code: string; message: string; remediation: string });
+        expect(error).toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('SN_SDK_KEY_SOURCE') });
+        expect(`${error?.message} ${error?.remediation}`).not.toContain(misplacedKey);
     });
 });
 

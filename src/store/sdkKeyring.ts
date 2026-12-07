@@ -22,8 +22,18 @@ export interface SdkKeyringEntry {
     getSecret?(): ArrayLike<number> | null;
 }
 
+/**
+ * @napi-rs/keyring's promise API (present in every 4.14+ SDK). The native call
+ * runs on the libuv thread pool rather than the event loop, so a timer can fire
+ * while a locked wallet sits on its unlock prompt.
+ */
+export interface SdkKeyringAsyncEntry {
+    getSecret?(): Promise<ArrayLike<number> | null | undefined>;
+}
+
 export interface SdkKeyringModule {
     Entry: new (service: string, account: string) => SdkKeyringEntry;
+    AsyncEntry?: new (service: string, account: string) => SdkKeyringAsyncEntry;
 }
 
 let cached: SdkKeyringModule | null = null;
@@ -58,13 +68,14 @@ export function loadSdkKeyring(storeId: string): SdkKeyringModule {
 /**
  * Bound any keyring call in time.
  *
- * A locked wallet shows a GUI prompt and blocks indefinitely. The native call is
- * synchronous, so this cannot actually interrupt a blocked D-Bus round trip — it
- * bounds the *await*, letting the caller report a useful error instead of
- * appearing hung. That distinction matters for `doctor`, whose whole job is to
- * explain what is wrong.
+ * A locked wallet shows a GUI prompt and blocks indefinitely. A synchronous
+ * native call (`Entry`) blocks the event loop with it, so the timer cannot fire
+ * until the call returns; pass an `AsyncEntry` call where there is one. Neither
+ * interrupts the native call itself. This bounds the *await*, letting the caller
+ * report a useful error instead of appearing hung. That distinction matters for
+ * `doctor`, whose whole job is to explain what is wrong.
  */
-export function withKeyringTimeout<T>(label: string, timeoutMs: number, storeId: string, fn: () => T): Promise<T> {
+export function withKeyringTimeout<T>(label: string, timeoutMs: number, storeId: string, fn: () => T | Promise<T>): Promise<T> {
     return new Promise<T>((resolvePromise, rejectPromise) => {
         const timer = setTimeout(() => {
             rejectPromise(
@@ -78,14 +89,24 @@ export function withKeyringTimeout<T>(label: string, timeoutMs: number, storeId:
         }, timeoutMs);
         timer.unref?.();
 
+        let pending: T | Promise<T>;
         try {
-            const value = fn();
-            clearTimeout(timer);
-            resolvePromise(value);
+            pending = fn();
         } catch (err) {
             clearTimeout(timer);
             rejectPromise(err);
+            return;
         }
+        Promise.resolve(pending).then(
+            (value) => {
+                clearTimeout(timer);
+                resolvePromise(value);
+            },
+            (err: unknown) => {
+                clearTimeout(timer);
+                rejectPromise(err);
+            },
+        );
     });
 }
 

@@ -11,7 +11,7 @@ import { loadConfig } from '../../../src/config.js';
 import { listAliases } from '../../../src/api.js';
 import { KNOWN_GOOD_VERSIONS, storageLayoutFor } from '../../../src/shim/locateSdkCli.js';
 import { assertPatchable, patchKeyChainModule, patchSdkOperationModule, resetVaultForTesting } from '../../../src/shim/patch.js';
-import { ensureSdkCliFixture } from '../../helpers/sdkCliFixture.js';
+import { FILE_STORE_MUTATORS, ensureSdkCliFixture, seedFileStore } from '../../helpers/sdkCliFixture.js';
 
 /** keychain/index.js is byte-identical across every reviewed release of a storage layout. */
 const REVIEWED_KEYCHAIN_SHA256 = {
@@ -122,6 +122,11 @@ function consumerFor(version: string): Promise<{ dir: string; consumerDir: strin
             const consumerDir = join(dir, 'consumer');
             const nestedDir = join(consumerDir, 'nested');
             await mkdir(nestedDir, { recursive: true });
+            // Each its own package.json, or npm walks up to the nearest one and installs
+            // there: the "nested" copy would land in the consumer, and the consumer in
+            // whatever project the temp directory happens to sit inside.
+            await writeFile(join(consumerDir, 'package.json'), JSON.stringify({ name: 'consumer-fixture', private: true }));
+            await writeFile(join(nestedDir, 'package.json'), JSON.stringify({ name: 'nested-fixture', private: true }));
             const npmEnv = { ...process.env };
             // npm exports the user's global allow-scripts setting into npm-run
             // children. npm 11 rejects that option for a project-scoped install
@@ -189,12 +194,14 @@ describe('published sdk-cli compatibility', () => {
                 ['store', () => auth.storeCredentials('captured', fabricated, false)],
                 ['default', () => auth.updateDefaultCredential('other')],
                 ['remove', () => auth.removeCredentials('blocked')],
+                ['remove all', () => auth.removeCredentials('all')],
             ]) {
                 try { await operation(); throw new Error('captured ' + name + ' mutation did not fail closed'); }
                 catch (error) {
                     if (error.code !== 'SHIM_PRECONDITION_FAILED') throw error;
                 }
             }
+            if ((await api.listAliases()).aliases.length !== 2) throw new Error('a captured mutation changed the store');
             await current.removeCredentials('blocked');
             await current.removeCredentials('other');
             await current.storeCredentials('first', fabricated, true);
@@ -224,7 +231,9 @@ describe('published sdk-cli compatibility', () => {
                 shim.installKeyChainShim();
                 const {createRequire} = require('node:module');
                 const nestedRequire = createRequire(${JSON.stringify(join(nestedDir, 'entry.cjs'))});
-                const auth = nestedRequire('@servicenow/sdk-cli/dist/auth/index.js');
+                const authPath = '@servicenow/sdk-cli/dist/auth/index.js';
+                if (nestedRequire.resolve(authPath) === require.resolve(authPath)) throw new Error('the nested copy is the consumer copy');
+                const auth = nestedRequire(authPath);
                 ${operationBody}
             })().catch((error) => { console.error(error.message); process.exitCode = 1; });`, []],
         ];
@@ -283,8 +292,39 @@ describe('published sdk-cli compatibility', () => {
         const { path, aliases } = await listAliases(config);
         expect(path).toBe(blobPath);
         expect(aliases.map((a) => [a.alias, a.isDefault])).toEqual([['first', true], ['second', false]]);
-        // 4. The SDK's copy is byte-for-byte untouched.
+        // 4. The SDK's copy is byte-for-byte untouched, and the cleanup advice says
+        //    what `now-sdk auth --delete all` takes with it.
         expect(await readFile(encrypted)).toEqual(before);
+        expect(imported.stdout).toContain('this deletes everything now-sdk stores on this host');
+    }, 600_000);
+
+    it(`refuses references to sdk-cli ${NEWEST_SDK}'s own credential-store taken before the shim installed`, async () => {
+        const { dir, consumerDir } = await consumerFor(NEWEST_SDK);
+        const blobPath = join(dir, 'captured.credentials.json');
+        const sdkCredentialsDir = join(dir, 'captured.now-sdk');
+        const env = sandboxEnv(blobPath, sdkCredentialsDir, await writeKeyringGuard(dir));
+        // Stands in for the SDK's file. Neither call below may change or delete it.
+        await mkdir(sdkCredentialsDir, { recursive: true });
+        const encrypted = join(sdkCredentialsDir, 'credentials.enc');
+        const placeholder = randomBytes(64);
+        await writeFile(encrypted, placeholder, { mode: 0o600 });
+
+        // An ESM import snapshots the CommonJS exports, so these are the published
+        // functions however the shim later replaces the module's properties.
+        const script = join(consumerDir, 'captured-credential-store.mjs');
+        await writeFile(script, `import * as sdkStore from '@servicenow/sdk-cli/dist/auth/credential-store/index.js';
+            import '@sonisoft/sn-credstore/register';
+            const api = await import('@sonisoft/sn-credstore');
+            if ((await api.listAliases()).path !== process.env.SN_CRED_STORE_PATH) throw new Error('sandbox path mismatch');
+            for (const [name, operation] of [['write', () => sdkStore.write({})], ['reset', () => sdkStore.reset()]]) {
+                try { await operation(); throw new Error('captured ' + name + ' did not fail closed'); }
+                catch (error) { if (error.code !== 'SHIM_PRECONDITION_FAILED') throw error; }
+            }
+            process.stdout.write('verified');
+        `);
+        const result = await execFileAsync(process.execPath, [script], { cwd: consumerDir, env, timeout: 30_000 });
+        expect(result.stdout).toContain('verified');
+        expect(await readFile(encrypted)).toEqual(placeholder);
     }, 600_000);
 
     it.each([...KNOWN_GOOD_VERSIONS])('patches the real published package %s', async (version) => {
@@ -365,7 +405,8 @@ async function verifyCredentialStoreLayout(packageRoot: string, keyringPath: str
     }
 
     // credential-store's published source, with its storage internals unreachable.
-    const store = evaluate(await readFile(credentialStorePath, 'utf8'), {
+    const source = await readFile(credentialStorePath, 'utf8');
+    const dependencies = {
         '@inquirer/prompts': unreachable('@inquirer/prompts'), '../../logger': { logger: {} }, '../keychain': mod,
         './crypto': unreachable('crypto'), './file-store': unreachable('file-store'),
         // 4.14.0 constructs its key provider at load; nothing may call it afterwards.
@@ -374,9 +415,21 @@ async function verifyCredentialStoreLayout(packageRoot: string, keyringPath: str
             OsKeyringProvider: class { getKey(): never { throw new Error('key provider reached'); } },
             getActiveKeyProvider: (): never => { throw new Error('key provider reached'); },
         },
-    }) as unknown as CredentialStoreExports;
+    };
+    const store = evaluate(source, dependencies) as unknown as CredentialStoreExports;
+    const fileStore = await seedFileStore(credentialStorePath);
     expect(patchSdkOperationModule(credentialStorePath, store, config)).toBe(true);
     expect(patchSdkOperationModule(credentialStorePath, store, config)).toBe(false);
+
+    // credentials.enc's two mutators are tripwires: a reference to the SDK's own
+    // credential-store taken before the shim installed cannot change the file.
+    for (const name of FILE_STORE_MUTATORS) {
+        expect(() => (fileStore[name] as () => unknown)()).toThrow(/while sn-credstore is installed/);
+    }
+    // The published reset unlinks credentials.enc before it reaches the keyring.
+    expect(source).toContain('(0, file_store_1.deleteEncryptedFile)();');
+    const captured = evaluate(source, { ...dependencies, './file-store': fileStore }) as unknown as CredentialStoreExports;
+    await expect(captured.reset()).rejects.toMatchObject({ code: 'SHIM_PRECONDITION_FAILED' });
 
     expect(await store.hasStoredData()).toBe(false);
     expect(await store.read()).toBeUndefined();

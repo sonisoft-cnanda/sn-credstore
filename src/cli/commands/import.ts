@@ -110,10 +110,24 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
         `\nImported ${imported} credential(s) into ${dest.describe()}\n` +
             `Verified ${Object.keys(verified).length} alias(es) readable.\n`,
     );
-    if (from === 'keyring' || from === 'now-sdk') {
+    // `now-sdk auth --delete all` is the only removal now-sdk offers, and from 4.14
+    // it deletes credentials.enc, its key AND the legacy keyring entry together.
+    if (from === 'now-sdk') {
         process.stdout.write(
-            `The ${from === 'keyring' ? 'OS keyring' : 'now-sdk'} copy was left intact as a rollback path; a bare ` +
-                '`now-sdk` (without now-sdk-x) keeps using it. Remove it later with: now-sdk auth --delete all\n',
+            'The now-sdk store was left intact as a rollback path; a bare `now-sdk` (without now-sdk-x) keeps using it.\n' +
+                'Once nothing needs it, remove it with: now-sdk auth --delete all (this deletes everything now-sdk ' +
+                'stores on this host).\n',
+        );
+    } else if (from === 'keyring') {
+        const sdkStore = new NowSdkFileSource();
+        process.stdout.write(
+            'The OS keyring copy was left intact as a rollback path; a bare `now-sdk` 4.13 or older keeps using it.\n' +
+                (sdkStore.exists()
+                    ? `Do not clean up with \`now-sdk auth --delete all\`: with now-sdk 4.14 or newer it also deletes ` +
+                      `${sdkStore.path} and its key, which hold credentials this import did not copy. Import those ` +
+                      'first with: sn-credstore import --from now-sdk\n'
+                    : 'Remove it later with: now-sdk auth --delete all (with now-sdk 4.14 or newer this also deletes ' +
+                      '~/.now-sdk/credentials.enc and its key).\n'),
         );
     }
     return 0;

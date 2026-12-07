@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
-import { mkdtemp, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CredentialVault } from '../../../src/vault/CredentialVault.js';
@@ -214,6 +214,21 @@ describe('setPassword — the store-wipe guard', () => {
 
         expect(Object.keys(JSON.parse(blob!)).sort()).toEqual(['a', 'b']);
         expect((await readdir(dir)).some((f) => f.includes('.pending-'))).toBe(false);
+    });
+
+    it('deletes pending updates with the store, even when the store cannot be read', async () => {
+        // `auth --delete all` recovers an unreadable store. Absorbing a pending update
+        // first would read it and fail; leaving the update would bring it back.
+        await writeFile(blobPath, '{not valid json', { mode: 0o600 });
+        const { writeFileAtomic } = await import('../../../src/store/atomicFile.js');
+        await writeFileAtomic(`${blobPath}.pending-123`, blobOf(oauth('b', 9999)));
+        const vault = makeVault(new FileStore(blobPath));
+        expect(await vault.hasStoredData()).toBe(true);
+
+        await expect(vault.deletePassword()).resolves.toBe(true);
+
+        expect((await readdir(dir)).filter((f) => f === 'credentials.json' || f.includes('.pending-'))).toEqual([]);
+        expect(await vault.getPassword()).toBeNull();
     });
 });
 

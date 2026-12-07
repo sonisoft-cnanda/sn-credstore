@@ -170,9 +170,13 @@ export class CredentialVault {
         }, 'import');
     }
 
-    /** Run a complete mutation under one lock, with a baseline isolated from sibling calls. */
-    async withTransaction<T>(fn: () => Promise<T>, op = 'write', removal = false): Promise<T> {
-        return this.runTransaction(fn, op, removal, true);
+    /**
+     * Run a complete mutation under one lock, with a baseline isolated from sibling calls.
+     * `recoverPending: false` skips absorbing pending updates first; only a caller about
+     * to delete everything (which discards them too) should pass it.
+     */
+    async withTransaction<T>(fn: () => Promise<T>, op = 'write', removal = false, recoverPending = true): Promise<T> {
+        return this.runTransaction(fn, op, removal, recoverPending);
     }
 
     private async runTransaction<T>(fn: () => Promise<T>, op: string, removal: boolean, recoverPending: boolean): Promise<T> {
@@ -282,13 +286,22 @@ export class CredentialVault {
         return (await this.pendingSidecars()).length > 0;
     }
 
-    /** Delete the complete store under the same lock used by refresh and writes. */
+    /**
+     * Delete the complete store under the same lock used by refresh and writes.
+     *
+     * Pending updates go with it: they are writes that never landed, and one left
+     * behind would be absorbed back on the next read. They are deleted rather than
+     * absorbed first, because absorbing reads the main blob — and deleting
+     * everything is the recovery path for a blob that cannot be read.
+     */
     async deletePassword(): Promise<boolean> {
-        return this.withTransaction(async () => {
+        return this.runTransaction(async () => {
             const removed = await this.store.delete();
+            const dir = dirname(this.options.blobPath);
+            for (const entry of await this.pendingSidecars()) await deleteFileIfExists(join(dir, entry));
             this.lastReadStore = null;
             return removed;
-        }, 'delete', true);
+        }, 'delete', true, false);
     }
 
     /** Authorize deletions only within this asynchronous operation. */

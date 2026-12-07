@@ -19,8 +19,12 @@ for version in "$@"; do
 
     export SN_CRED_STORE=file
     export SN_CRED_STORE_PATH="$store_path"
-    # SDK 4.14+ keeps its own store in credentials.enc; keep both runs off ~/.now-sdk.
+    # SDK 4.14+ keeps its own store in credentials.enc, its key in the OS keyring;
+    # keep both runs off ~/.now-sdk and, with an env-supplied key, off the keyring.
     export SN_SDK_CREDENTIALS_DIR="$work/now-sdk-$version"
+    export SN_SDK_KEY_SOURCE=env
+    SN_SDK_ENCRYPTION_KEY="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64'))")"
+    export SN_SDK_ENCRYPTION_KEY
     reported_path="$(node ./bin/sn-credstore.js doctor --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).config.blobPath))")"
     if [[ "$reported_path" != "$store_path" ]]; then
         echo "sdk $version: refusing to run; sandbox path mismatch" >&2

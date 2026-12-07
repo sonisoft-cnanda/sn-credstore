@@ -5,7 +5,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { ensureSdkCliFixture } from '../../helpers/sdkCliFixture.js';
+import { ensureSdkCliFixture, seedFileStore } from '../../helpers/sdkCliFixture.js';
 import { KNOWN_GOOD_VERSIONS } from '../../../src/shim/locateSdkCli.js';
 import { patchKeyChainModule, patchSdkOperationModule, resetVaultForTesting } from '../../../src/shim/patch.js';
 import { loadConfig } from '../../../src/config.js';
@@ -100,6 +100,7 @@ describe('reviewed SDK refresh boundary', () => {
                     getActiveKeyProvider: (): never => { throw new Error('key provider reached'); },
                 },
             });
+            await seedFileStore(credentialStorePath);
             expect(patchSdkOperationModule(credentialStorePath, credentialStore, config)).toBe(true);
             storage['./credential-store'] = credentialStore;
         }

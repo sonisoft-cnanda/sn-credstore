@@ -3,6 +3,7 @@ import { execFileSync, execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { sanitizeProcessError } from '../../../src/redact.js';
 
@@ -99,11 +100,16 @@ function headlessEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     // what the store holds — which looks exactly like the bug under test.
     delete env.NODE_ENV;
 
-    // SDK 4.14+ keeps its own store in ~/.now-sdk/credentials.enc. Stock `now-sdk`
-    // runs here without the shim, so keep it off the developer's real store.
+    // SDK 4.14+ keeps its own store in ~/.now-sdk/credentials.enc with the key in
+    // the OS keyring. Stock `now-sdk` runs here without the shim, so keep it off
+    // both: a run-owned directory, and a random key from the environment so it
+    // never opens the keyring. Without keyctl (or on macOS, where stripping D-Bus
+    // leaves the login keychain reachable) a keyring-sourced 4.14 would otherwise
+    // migrate the developer's legacy blob and leave a real key behind for a file
+    // this test then deletes.
     env.SN_SDK_CREDENTIALS_DIR = join(dir, 'now-sdk');
-    delete env.SN_SDK_KEY_SOURCE;
-    delete env.SN_SDK_ENCRYPTION_KEY;
+    env.SN_SDK_KEY_SOURCE = 'env';
+    env.SN_SDK_ENCRYPTION_KEY = randomBytes(32).toString('base64');
     return env;
 }
 

@@ -40,9 +40,19 @@ exports (`read`, `write`, `hasStoredData`, `reset`) with vault-backed versions a
 turns every `KeyChain` method into a `SHIM_PRECONDITION_FAILED` tripwire: only
 credential-store reaches `KeyChain` in this layout, so a call landing there came
 through an unreviewed path — and redirecting it would be destructive, because
-`deletePassword` now deletes the key. The credential-store source is
+`deletePassword` now deletes the key. credential-store/file-store's two
+mutators (`writeEncryptedFileAtomic`, `deleteEncryptedFile`) become tripwires
+too: a reference to the published `reset`/`write` taken before the shim
+installed (an ESM import snapshots CommonJS exports) would otherwise unlink
+`credentials.enc` before reaching the KeyChain tripwire. The credential-store source is
 hash-checked (`REVIEWED_CREDENTIAL_STORE_HASHES`), and the auth hash must agree
 with the layout on disk (`CREDENTIAL_STORE_AUTH_HASHES`).
+
+In both layouts a captured delete (`removeCredentials('all')` reaching
+`deletePassword` or `reset` outside the transaction wrapper) fails closed like
+any other captured mutation. `--delete all` itself does not absorb pending
+updates first: it is the recovery path for a store that cannot be read, and the
+vault's `deletePassword` removes pending updates along with the blob.
 
 The SDK's own 4.14+ store is never written or deleted by this package; only
 `import --from now-sdk` (`src/store/NowSdkFileSource.ts`) reads it, without

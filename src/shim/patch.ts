@@ -79,6 +79,8 @@ const REVIEWED_CREDENTIAL_STORE_HASHES = new Set([
 ]);
 /** Everything auth/index.js calls on credential-store; the shim replaces all of them. */
 const CREDENTIAL_STORE_FUNCTIONS = ['read', 'write', 'hasStoredData', 'reset'] as const;
+/** credential-store/file-store's exports that change credentials.enc. */
+const FILE_STORE_MUTATORS = ['writeEncryptedFileAtomic', 'deleteEncryptedFile'] as const;
 const INITIALIZING_SYMBOL = Symbol.for('@sonisoft/sn-credstore.initializing-operations');
 const transactionRequiredPaths = new Set<string>();
 
@@ -215,7 +217,11 @@ function patchPrototype(keychainPath: string, moduleExports: unknown, config: Re
         return vault.setPassword(password);
     };
     proto.deletePassword = async function deletePassword(): Promise<boolean> {
-        return getVault(config).deletePassword();
+        const vault = getVault(config);
+        // `auth --delete all` only reaches this through removeCredentials, which runs
+        // under withTransaction; a captured reference is refused like any other mutation.
+        assertTransactionIfRequired(proto[TRANSACTION_REQUIRED_SYMBOL] === true, vault);
+        return vault.deletePassword();
     };
     proto[SHIM_SYMBOL] = true;
 
@@ -267,12 +273,57 @@ function patchCredentialStore(path: string, moduleExports: unknown, config: Reso
         return getVault(config).hasStoredData();
     };
     mod.reset = async function reset(): Promise<void> {
-        await getVault(config).deletePassword();
+        const vault = getVault(config);
+        assertTransactionIfRequired(transactionRequiredPaths.has(keychainPath), vault);
+        await vault.deletePassword();
     };
+    installFileStoreTripwire(path);
     mod[OPERATION_SYMBOL] = true;
 
     logger.debug(`patched credential-store at ${path}`);
     return true;
+}
+
+/**
+ * Make credential-store's file mutators hard failures.
+ *
+ * Replacing credential-store's exports cannot revoke a reference taken before the
+ * shim installed (an ESM import snapshots CommonJS exports). Such a captured
+ * `reset` would run the published one, which deletes credentials.enc BEFORE it
+ * reaches the KeyChain tripwire. Every reviewed release calls these two through
+ * `(0, file_store_1.name)()`, a property read at call time, so replacing them
+ * here stops that before anything on disk changes. Nothing else in the SDK
+ * calls them, and the vault never does.
+ *
+ * By the time credential-store's exports reach the shim, its top-level
+ * require('./file-store') has run, so the instance it uses is in the module
+ * cache under its sibling path.
+ */
+function installFileStoreTripwire(credentialStorePath: string): void {
+    const fileStorePath = credentialStorePath.replace(/index\.js$/, 'file-store.js');
+    let fileStore = moduleInternals._cache?.[fileStorePath]?.exports as Record<string, unknown> | undefined;
+    if (fileStore === undefined) {
+        try {
+            fileStore = createRequire(credentialStorePath)(fileStorePath) as Record<string, unknown>;
+        } catch {
+            fileStore = undefined;
+        }
+    }
+    for (const name of FILE_STORE_MUTATORS) {
+        if (typeof fileStore?.[name] !== 'function') {
+            throw new ShimPreconditionError(`SDK credential-store/file-store.${name} is missing at ${fileStorePath}`,
+                'The SDK\'s credential storage layer has changed. This shim must be updated before it can be used.');
+        }
+    }
+    for (const name of FILE_STORE_MUTATORS) {
+        fileStore![name] = function fileStoreTripwire(): never {
+            throw new ShimPreconditionError(
+                `SDK credential storage reached file-store.${name} at ${fileStorePath} while sn-credstore is installed`,
+                'A reference to the SDK\'s own credential-store, taken before the shim installed, tried to change ' +
+                    'credentials.enc; it was not modified. Load @sonisoft/sn-credstore/register before the SDK.',
+            );
+        };
+    }
 }
 
 function keychainPathForSeam(path: string): string {
@@ -340,6 +391,10 @@ function patchOperations(path: string, value: unknown, config: ResolvedConfig): 
             const operation = original as (...args: unknown[]) => Promise<unknown>;
             mod[name] = (...args: unknown[]): Promise<unknown> => getVault(config).withTransaction(
                 () => operation(...args), name, name === 'removeCredentials',
+                // `--delete all` is the recovery path for a store that cannot be
+                // read; absorbing pending updates first would read it. The vault's
+                // deletePassword discards those updates along with the store.
+                !(name === 'removeCredentials' && args[0] === 'all'),
             );
         }
     }
