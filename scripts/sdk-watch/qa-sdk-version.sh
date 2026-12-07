@@ -14,6 +14,7 @@
 # Prints one JSON summary on stdout; logs per step go to $QA_ARTIFACTS (default: temp dir).
 # Exit 0 only when every step passed. Set QA_ALLOW_NO_KEYCTL=1 to run without the headless
 # ladder on a host that lacks keyutils (the summary then records it as skipped, not passed).
+# Set QA_JEST_MAX_WORKERS (e.g. 2) to cap the test suite's workers on a host short of memory.
 set -uo pipefail
 
 if (($# == 0)); then
@@ -71,7 +72,7 @@ if [[ "$reported" != "$SN_CRED_STORE_PATH" ]]; then
     printf 'sandbox\tfail\t0\tstore resolved to %s, not the sandbox; refusing to run tests\n' "${reported:-?}" >>"$results"
 else
     printf 'sandbox\tpass\t0\t%s\n' "$SN_CRED_STORE_PATH" >>"$results"
-    step test npm test
+    step test npm test -- ${QA_JEST_MAX_WORKERS:+--maxWorkers="$QA_JEST_MAX_WORKERS"}
 
     for version in "$@"; do
         prefix="$(mktemp -d -t "sdk-$version-XXXXXX")"
