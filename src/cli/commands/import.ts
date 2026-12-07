@@ -44,8 +44,10 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
     const from = flagValue(argv, '--from');
     const fromStdin = hasFlag(argv, '--stdin');
 
-    // Exactly one source: the cleanup advice below describes the store that was read.
-    if (fromStdin ? from !== undefined : from !== 'keyring' && from !== 'now-sdk') {
+    // Exactly one source: the cleanup advice below describes the store that was read,
+    // and a repeated --from (say, one a wrapper adds) must not silently pick one.
+    const fromCount = argv.filter((a) => a === '--from' || a.startsWith('--from=')).length;
+    if (fromCount > 1 || (fromStdin ? from !== undefined : from !== 'keyring' && from !== 'now-sdk')) {
         process.stderr.write('sn-credstore import: specify one of --from now-sdk, --from keyring, or --stdin\n');
         return 2;
     }

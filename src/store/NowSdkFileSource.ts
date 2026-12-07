@@ -52,7 +52,11 @@ export interface NowSdkFileSourceOptions {
 
 /** Where the SDK keeps credentials.enc. `||`, as in the SDK: an empty dir variable means unset. */
 export function nowSdkCredentialsPath(env: NodeJS.ProcessEnv = process.env): string {
-    return join(env.SN_SDK_CREDENTIALS_DIR || join(homedir(), '.now-sdk'), 'credentials.enc');
+    // now-sdk joins with `pathe`, which turns every `\\` into `/`. Do the same, so the
+    // file read here is the file now-sdk reads (and would delete): on POSIX a literal
+    // backslash in SN_SDK_CREDENTIALS_DIR otherwise names a different directory.
+    const dir = env.SN_SDK_CREDENTIALS_DIR || join(homedir(), '.now-sdk');
+    return join(dir.replaceAll('\\', '/'), 'credentials.enc');
 }
 
 export interface NowSdkCredentialsFile {
@@ -249,8 +253,12 @@ export class NowSdkFileSource {
         if (key === null) {
             throw new StoreUnavailableError(
                 'the now-sdk encryption key in the OS keyring is malformed',
-                'Some Linux Secret Service backends corrupt binary secrets (the 4.14.0 bug), so now-sdk cannot ' +
-                    'read this file either. Re-run `now-sdk auth --add` with @servicenow/sdk 4.14.2 or newer, then import again.',
+                // Not "re-run now-sdk auth --add": in a shell missing the right key
+                // source, now-sdk offers to reset a file the right key can still read.
+                'If now-sdk on this host runs with SN_SDK_KEY_SOURCE=env, the file was written with that key: set the ' +
+                    'same SN_SDK_KEY_SOURCE and SN_SDK_ENCRYPTION_KEY for this command. Otherwise some Linux Secret ' +
+                    'Service backends corrupt binary secrets (the 4.14.0 bug) and the key is lost. Either way, leave ' +
+                    `${this.path} in place and decline any reset now-sdk offers until you have checked.`,
                 { storeId: STORE_ID },
             );
         }

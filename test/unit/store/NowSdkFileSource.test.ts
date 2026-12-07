@@ -91,6 +91,11 @@ describe('nowSdkCredentialsPath', () => {
         expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '' })).toBe(join(homedir(), '.now-sdk', 'credentials.enc'));
         expect(nowSdkCredentialsPath({})).toBe(join(homedir(), '.now-sdk', 'credentials.enc'));
     });
+
+    it('reads a backslash as now-sdk does, so both name the same file', () => {
+        // now-sdk's pathe join turns `\\` into `/`; on POSIX, node's would keep it.
+        expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '/srv/team\\west' })).toBe(join('/srv/team/west', 'credentials.enc'));
+    });
 });
 
 describe('NowSdkFileSource.keyringKeyExists', () => {
@@ -194,6 +199,10 @@ describe('NowSdkFileSource with the key in the OS keyring', () => {
         const mangled = Buffer.from('�'.repeat(20), 'utf8');
         const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring: fakeKeyring(mangled) });
         await expect(source.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('malformed') });
+        // The file may still be readable with an env key: never advice that leads to a reset.
+        const failure = await source.read().catch((error: { remediation: string }) => error);
+        expect(failure.remediation).not.toContain('auth --add');
+        expect(failure.remediation).toContain('decline any reset');
     });
 
     it('reports the wrong key as a decrypt failure', async () => {
