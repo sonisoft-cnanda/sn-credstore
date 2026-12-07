@@ -7,6 +7,7 @@
 #   lint, build, full test suite (includes the real-package and refresh-boundary tests
 #   for every allowlisted release), then per version, against that exact @servicenow/sdk
 #   installed in a temp prefix:
+#     credentials.enc path        scripts/verify-sdk-path.mjs (same file as now-sdk's own)
 #     headless ladder rungs 1-2   scripts/headless-candidates.sh (needs `keyctl`)
 #     OAuth refresh rotation      scripts/verify-oauth-refresh.mjs (fake OAuth server)
 #     concurrency / no lost alias scripts/verify-auth-contention.mjs
@@ -79,6 +80,7 @@ else
         if ! step "install-sdk-$version" npm install --silent --no-audit --no-fund --prefix "$prefix" "@servicenow/sdk@$version"; then
             continue
         fi
+        NODE_OPTIONS="--require $keyring_stub" SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "sdk-path-$version" node scripts/verify-sdk-path.mjs
         if command -v keyctl >/dev/null; then
             step "headless-ladder-$version" bash scripts/headless-candidates.sh "$version"
         elif [[ "${QA_ALLOW_NO_KEYCTL:-}" == 1 ]]; then

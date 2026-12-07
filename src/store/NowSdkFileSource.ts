@@ -26,8 +26,8 @@
  */
 import { readFile } from 'node:fs/promises';
 import { statSync } from 'node:fs';
+import { sdkPathJoin } from './sdkPath.js';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { createDecipheriv } from 'node:crypto';
 import { StoreCorruptError, StoreDecryptError, StoreUnavailableError } from '../errors.js';
 import { SDK_KEYRING_SERVICE, SdkKeyringModule, loadSdkKeyring, withKeyringTimeout } from './sdkKeyring.js';
@@ -50,13 +50,14 @@ export interface NowSdkFileSourceOptions {
     keyring?: SdkKeyringModule;
 }
 
-/** Where the SDK keeps credentials.enc. `||`, as in the SDK: an empty dir variable means unset. */
+/**
+ * Where the SDK keeps credentials.enc, spelled exactly as now-sdk spells it, so the
+ * file read here is the one now-sdk reads (and `auth --delete all` would delete).
+ * `||`, as in the SDK: an empty dir variable means unset. See sdkPath.ts for why
+ * node:path's join will not do.
+ */
 export function nowSdkCredentialsPath(env: NodeJS.ProcessEnv = process.env): string {
-    // now-sdk joins with `pathe`, which turns every `\\` into `/`. Do the same, so the
-    // file read here is the file now-sdk reads (and would delete): on POSIX a literal
-    // backslash in SN_SDK_CREDENTIALS_DIR otherwise names a different directory.
-    const dir = env.SN_SDK_CREDENTIALS_DIR || join(homedir(), '.now-sdk');
-    return join(dir.replaceAll('\\', '/'), 'credentials.enc');
+    return sdkPathJoin(env.SN_SDK_CREDENTIALS_DIR || sdkPathJoin(homedir(), '.now-sdk'), 'credentials.enc');
 }
 
 export interface NowSdkCredentialsFile {
@@ -74,8 +75,14 @@ export function decodeNowSdkCredentialsFile(file: Uint8Array, path = 'credential
     const corrupt = (): never => {
         throw new StoreCorruptError(
             `${path} is truncated or not in the format now-sdk writes`,
-            'Leave the file in place. If now-sdk itself cannot read it either, re-run `now-sdk auth --add`, ' +
-                'then import again.',
+            // Not "re-run now-sdk auth --add" on its own: saving a login reads this file,
+            // and a keyring-backed now-sdk then offers a reset that deletes it, the shared key
+            // and the pre-4.14 keyring copy.
+            'Do not delete the file, and decline any reset now-sdk offers: a reset deletes it, the keyring ' +
+                'encryption key other directories\' files may share, and the pre-4.14 keyring copy. First check that ' +
+                'SN_SDK_CREDENTIALS_DIR and SN_SDK_KEY_SOURCE match what now-sdk uses. If the file really is damaged, ' +
+                'move it aside under another name before signing in again with `now-sdk auth --add` (with no file, ' +
+                'now-sdk starts a new one instead of offering a reset), then import again.',
             { storeId: STORE_ID },
         );
     };

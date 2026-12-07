@@ -38,6 +38,8 @@ describe('import source selection', () => {
         process.stderr.write = ((chunk: string) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
         try {
             expect(await cmdImport(['--stdin', '--from', 'now-sdk'], {} as never)).toBe(2);
+            // A bare --from is a mistake too, not a silent stdin import.
+            expect(await cmdImport(['--stdin', '--from'], {} as never)).toBe(2);
         // A repeated --from in either spelling: refused, not resolved to one of them.
         expect(await cmdImport(['--from=now-sdk', '--from', 'keyring', '--overwrite'], {} as never)).toBe(2);
         expect(await cmdImport(['--from', 'keyring', '--from', 'keyring'], {} as never)).toBe(2);

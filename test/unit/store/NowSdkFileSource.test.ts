@@ -92,9 +92,20 @@ describe('nowSdkCredentialsPath', () => {
         expect(nowSdkCredentialsPath({})).toBe(join(homedir(), '.now-sdk', 'credentials.enc'));
     });
 
-    it('reads a backslash as now-sdk does, so both name the same file', () => {
-        // now-sdk's pathe join turns `\\` into `/`; on POSIX, node's would keep it.
-        expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '/srv/team\\west' })).toBe(join('/srv/team/west', 'credentials.enc'));
+    // Expected values are pathe 1.1.2's own join (what now-sdk 4.14 uses), not node's.
+    // The QA gate also compares against each SDK's credentialsFilePath().
+    it.each([
+        ['/srv/team\\west', '/srv/team/west/credentials.enc'],
+        // A forward-slash UNC prefix collapses; a backslash one survives.
+        ['//server/share/vault', '/server/share/vault/credentials.enc'],
+        ['\\\\server\\share\\vault', '//server/share/vault/credentials.enc'],
+        ['C:\\Users\\x\\.now-sdk', 'C:/Users/x/.now-sdk/credentials.enc'],
+        ['c:/users/x', 'C:/users/x/credentials.enc'],
+        ['profile', 'profile/credentials.enc'],
+        ['./profile/', 'profile/credentials.enc'],
+        ['/a//b/./c/../d', '/a/b/d/credentials.enc'],
+    ])('spells SN_SDK_CREDENTIALS_DIR=%j as now-sdk does', (dir, expected) => {
+        expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: dir })).toBe(expected);
     });
 });
 
@@ -279,6 +290,14 @@ describe('decodeNowSdkCredentialsFile', () => {
         ['plain JSON', Buffer.from(KEYSTORE)],
     ])('refuses %s as corrupt', (_name, file) => {
         expect(() => decodeNowSdkCredentialsFile(file)).toThrow(expect.objectContaining({ code: 'STORE_CORRUPT' }));
+    });
+
+    it('never sends a corrupt file straight to `now-sdk auth --add`, whose reset would delete it', () => {
+        let remediation = '';
+        try { decodeNowSdkCredentialsFile(Buffer.alloc(0)); } catch (error) { remediation = (error as { remediation: string }).remediation; }
+        expect(remediation).toContain('decline any reset');
+        expect(remediation).toContain('move it aside');
+        expect(remediation).not.toMatch(/re-run `now-sdk auth --add`/);
     });
 
     it('refuses a newer format version without calling it corrupt', () => {

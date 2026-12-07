@@ -101,12 +101,19 @@ import did not copy:
 1. **Turn the shim off for that command:** `SN_CRED_STORE_DISABLE=1`. Wherever the
    shim is installed (`now-sdk-x`, the preload in `NODE_OPTIONS`, a `now-sdk` alias)
    the command otherwise deletes the sn-credstore store.
-2. **Name the directory:** set `SN_SDK_CREDENTIALS_DIR` to the absolute path you
-   imported from (the default is `~/.now-sdk`). A relative path resolves against
-   the current directory.
+2. **Name the same directory the same way:** use exactly the `SN_SDK_CREDENTIALS_DIR`
+   value the import ran with (unset, if it used the default `~/.now-sdk`), from the
+   same working directory if that value is relative. now-sdk then resolves the file
+   the import printed (`Reading now-sdk 4.14+ store (<path>, …)`). Do not re-type it
+   in another spelling: now-sdk reads every `\` as `/` and collapses a leading `//`,
+   so a rewritten path can name a different directory. If you cannot reproduce the
+   value, delete that one file yourself instead.
 3. **Check the version:** `now-sdk --version` must be 4.14 or newer. An older
    now-sdk deletes only the keyring entry and leaves `credentials.enc` and its key.
-4. **Check the result yourself.** From 4.14 the command deletes that
+4. **Check the target first:** with the same variables, `now-sdk auth --list` must
+   list the aliases the import reported. If it lists others, or none, stop: the
+   delete would reach a different file.
+5. **Check the result yourself.** From 4.14 the command deletes that
    `credentials.enc`, the keyring encryption key and the old keyring entry, but it
    reports success even when a keyring deletion failed (a locked wallet fails
    silently). Any other `credentials.enc` (another `SN_SDK_CREDENTIALS_DIR`) stays

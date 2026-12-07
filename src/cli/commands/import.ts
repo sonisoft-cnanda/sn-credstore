@@ -47,7 +47,7 @@ export async function cmdImport(argv: string[], config: ResolvedConfig): Promise
     // Exactly one source: the cleanup advice below describes the store that was read,
     // and a repeated --from (say, one a wrapper adds) must not silently pick one.
     const fromCount = argv.filter((a) => a === '--from' || a.startsWith('--from=')).length;
-    if (fromCount > 1 || (fromStdin ? from !== undefined : from !== 'keyring' && from !== 'now-sdk')) {
+    if (fromCount > 1 || (fromStdin ? fromCount !== 0 : from !== 'keyring' && from !== 'now-sdk')) {
         process.stderr.write('sn-credstore import: specify one of --from now-sdk, --from keyring, or --stdin\n');
         return 2;
     }

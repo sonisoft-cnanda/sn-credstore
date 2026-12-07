@@ -63,7 +63,10 @@ vault's `deletePassword` removes pending updates along with the blob.
 
 The SDK's own 4.14+ store is never written or deleted by this package; only
 `import --from now-sdk` (`src/store/NowSdkFileSource.ts`) reads it, without
-migrating, prompting or resetting.
+migrating, prompting or resetting. Its path comes from `src/store/sdkPath.ts`, a port
+of the `pathe` join now-sdk uses: do not swap in `node:path`, which names a different
+file for some `SN_SDK_CREDENTIALS_DIR` values (backslashes, UNC prefixes, drive
+letters). The QA gate's `sdk-path-<version>` step checks it against each SDK.
 
 Two facts, established empirically, shape the whole design:
 
