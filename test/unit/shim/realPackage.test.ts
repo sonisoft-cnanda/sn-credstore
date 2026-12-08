@@ -12,6 +12,7 @@ import { listAliases } from '../../../src/api.js';
 import { KNOWN_GOOD_VERSIONS, storageLayoutFor } from '../../../src/shim/locateSdkCli.js';
 import { assertPatchable, patchKeyChainModule, patchSdkOperationModule, resetVaultForTesting } from '../../../src/shim/patch.js';
 import { FILE_STORE_TRIPWIRES, ensureSdkCliFixture, seedFileStore } from '../../helpers/sdkCliFixture.js';
+import { requireOption } from '../../helpers/nodeOptions.js';
 
 /** keychain/index.js is byte-identical across every reviewed release of a storage layout. */
 const REVIEWED_KEYCHAIN_SHA256 = {
@@ -60,7 +61,7 @@ function sandboxEnv(blobPath: string, sdkCredentialsDir: string, keyringGuard: s
         SN_SDK_CREDENTIALS_DIR: sdkCredentialsDir,
         SN_SDK_KEY_SOURCE: 'env',
         SN_SDK_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
-        NODE_OPTIONS: `--require ${keyringGuard}`,
+        NODE_OPTIONS: requireOption(keyringGuard),
         // Were SN_CRED_STORE_PATH ever ignored, the fallback store and config resolve
         // here too, not in the developer's own state and config directories.
         XDG_CONFIG_HOME: join(dirname(blobPath), 'xdg-config'),

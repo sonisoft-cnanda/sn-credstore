@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { sanitizeProcessError } from '../../../src/redact.js';
+import { requireOption } from '../../helpers/nodeOptions.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -116,7 +117,7 @@ function headlessEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     // the locked keyring of a headless session. NODE_OPTIONS is replaced, not
     // appended to: an inherited --require that loaded the SDK first would bind the
     // real keyring before the stub installed.
-    env.NODE_OPTIONS = `--require ${keyringStub}`;
+    env.NODE_OPTIONS = requireOption(keyringStub);
     return env;
 }
 

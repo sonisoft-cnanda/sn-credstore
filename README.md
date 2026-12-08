@@ -110,7 +110,13 @@ If `import --from now-sdk` cannot read the file, do not delete or move it either
 Check that `SN_SDK_CREDENTIALS_DIR` and `SN_SDK_KEY_SOURCE` match what now-sdk uses.
 To carry on without it, add the aliases to sn-credstore directly with
 `now-sdk-x auth --add <instance>`: through the shim, now-sdk saves only to
-sn-credstore and opens neither its own file nor its keyring key.
+sn-credstore and opens neither its own file nor its keyring key. Two checks first:
+
+- `SN_CRED_STORE_DISABLE` must be unset in that shell. With it set, `now-sdk-x`
+  runs plain now-sdk, which saves to its own store. `sn-credstore doctor` reports
+  it on the `shim switch` row.
+- Use an alias that `sn-credstore list` does not show. Unlike `import`, which skips
+  an alias that exists unless given `--overwrite`, `auth --add` replaces it.
 
 ### Verify
 

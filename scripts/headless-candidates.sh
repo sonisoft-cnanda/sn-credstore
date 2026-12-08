@@ -11,6 +11,10 @@ trap 'rm -rf "$work"' EXIT
 # Every child that runs SDK code sees a @napi-rs/keyring that refuses every entry
 # (see scripts/keyring-refuse.cjs), so the ladder never prompts or reads the wallet.
 keyring_stub="$(cd "$(dirname "$0")" && pwd)/keyring-refuse.cjs"
+# NODE_OPTIONS splits on spaces unless a value is double-quoted; inside the quotes a
+# backslash escapes the next character, so backslashes and quotes are escaped too.
+node_require() { local p="${1//\\/\\\\}"; printf -- '--require "%s"' "${p//\"/\\\"}"; }
+keyring_preload="$(node_require "$keyring_stub")"
 fixture_alias='nex108fixture'
 
 for version in "$@"; do
@@ -28,7 +32,7 @@ for version in "$@"; do
     export SN_SDK_KEY_SOURCE=env
     SN_SDK_ENCRYPTION_KEY="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64'))")"
     export SN_SDK_ENCRYPTION_KEY
-    reported_path="$(NODE_OPTIONS="--require $keyring_stub" node ./bin/sn-credstore.js doctor --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).config.blobPath))")"
+    reported_path="$(NODE_OPTIONS="$keyring_preload" node ./bin/sn-credstore.js doctor --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).config.blobPath))")"
     if [[ "$reported_path" != "$store_path" ]]; then
         echo "sdk $version: refusing to run; sandbox path mismatch" >&2
         exit 1
@@ -39,7 +43,7 @@ for version in "$@"; do
     # 4.14.0 ignores SN_SDK_KEY_SOURCE, so the children get the refusing keyring too:
     # to the SDK it reads as the locked keyring of a headless session.
     headless=(env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR -u DISPLAY -u WAYLAND_DISPLAY -u NODE_ENV
-        NODE_OPTIONS="--require $keyring_stub" keyctl session -)
+        NODE_OPTIONS="$keyring_preload" keyctl session -)
     "${headless[@]}" node "$sdk_root/node_modules/@servicenow/sdk/bin/index.js" auth --list >"$stock_out" 2>&1 || true
     "${headless[@]}" env SN_SDK_HOME="$sdk_root/node_modules/@servicenow/sdk" node ./bin/now-sdk-wrapped.cjs auth --list >"$wrapped_out" 2>&1
     stock_has_fixture=false

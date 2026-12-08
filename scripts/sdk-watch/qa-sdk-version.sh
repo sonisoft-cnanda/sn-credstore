@@ -44,6 +44,10 @@ export SN_SDK_ENCRYPTION_KEY
 # checking the sandbox or running a candidate must never prompt or read the
 # developer's wallet (see scripts/keyring-refuse.cjs).
 keyring_stub="$PWD/scripts/keyring-refuse.cjs"
+# NODE_OPTIONS splits on spaces unless a value is double-quoted; inside the quotes a
+# backslash escapes the next character, so backslashes and quotes are escaped too.
+node_require() { local p="${1//\\/\\\\}"; printf -- '--require "%s"' "${p//\"/\\\"}"; }
+keyring_preload="$(node_require "$keyring_stub")"
 
 step() { # step <name> <command...>
     local name="$1"
@@ -68,7 +72,7 @@ done
 [[ -d node_modules ]] || step npm-ci npm ci
 step lint npm run lint
 step build npm run build
-reported="$(NODE_OPTIONS="--require $keyring_stub" node ./bin/sn-credstore.js doctor --json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{process.stdout.write(JSON.parse(s).config.blobPath)}catch{}})")"
+reported="$(NODE_OPTIONS="$keyring_preload" node ./bin/sn-credstore.js doctor --json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{process.stdout.write(JSON.parse(s).config.blobPath)}catch{}})")"
 if [[ "$reported" != "$SN_CRED_STORE_PATH" ]]; then
     printf 'sandbox\tfail\t0\tstore resolved to %s, not the sandbox; refusing to run tests\n' "${reported:-?}" >>"$results"
 else
@@ -80,7 +84,7 @@ else
         if ! step "install-sdk-$version" npm install --silent --no-audit --no-fund --prefix "$prefix" "@servicenow/sdk@$version"; then
             continue
         fi
-        NODE_OPTIONS="--require $keyring_stub" SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "sdk-path-$version" node scripts/verify-sdk-path.mjs
+        NODE_OPTIONS="$keyring_preload" SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "sdk-path-$version" node scripts/verify-sdk-path.mjs
         if command -v keyctl >/dev/null; then
             step "headless-ladder-$version" bash scripts/headless-candidates.sh "$version"
         elif [[ "${QA_ALLOW_NO_KEYCTL:-}" == 1 ]]; then
@@ -88,8 +92,8 @@ else
         else
             printf 'headless-ladder-%s\tfail\t0\tkeyctl not installed (install keyutils, or set QA_ALLOW_NO_KEYCTL=1)\n' "$version" >>"$results"
         fi
-        NODE_OPTIONS="--require $keyring_stub" SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "oauth-refresh-$version" node scripts/verify-oauth-refresh.mjs
-        NODE_OPTIONS="--require $keyring_stub" SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "auth-contention-$version" node scripts/verify-auth-contention.mjs
+        NODE_OPTIONS="$keyring_preload" SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "oauth-refresh-$version" node scripts/verify-oauth-refresh.mjs
+        NODE_OPTIONS="$keyring_preload" SN_SDK_HOME="$prefix/node_modules/@servicenow/sdk" step "auth-contention-$version" node scripts/verify-auth-contention.mjs
         rm -rf "$prefix"
     done
 fi

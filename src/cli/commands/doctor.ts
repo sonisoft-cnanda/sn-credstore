@@ -18,10 +18,25 @@ import { stat } from 'node:fs/promises';
 import { hasFlag } from '../main.js';
 import { isCredentialStoreError } from '../../errors.js';
 
-interface Check {
+export interface Check {
     name: string;
     ok: boolean;
     detail: string;
+}
+
+/**
+ * Whether SN_CRED_STORE_DISABLE is set. A bare `sn-credstore` is never preloaded, so
+ * "shim installed" cannot show this; recovery advice that relies on `now-sdk-x`
+ * saving to sn-credstore points here. Informational: it does not decide the exit code.
+ */
+export function shimSwitchCheck(config: Pick<ResolvedConfig, 'disabled'>): Check {
+    return config.disabled
+        ? {
+              name: 'shim switch',
+              ok: false,
+              detail: 'SN_CRED_STORE_DISABLE is set: now-sdk-x and the preload run plain now-sdk, which uses its own store',
+          }
+        : { name: 'shim switch', ok: true, detail: 'on (SN_CRED_STORE_DISABLE is not set)' };
 }
 
 export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise<number> {
@@ -37,6 +52,8 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
                 ? 'yes'
                 : 'no — this process was not preloaded (expected for a bare `sn-credstore` run)',
     });
+
+    checks.push(shimSwitchCheck(config));
 
     // SDK copies. Multiple installs are normal; unknown versions are not.
     const candidates = findSdkCliCandidates();

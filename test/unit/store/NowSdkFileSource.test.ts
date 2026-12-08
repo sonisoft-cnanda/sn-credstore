@@ -88,8 +88,10 @@ const noKeyring: SdkKeyringModule = {
 describe('nowSdkCredentialsPath', () => {
     it('follows SN_SDK_CREDENTIALS_DIR, and treats an empty value as unset like the SDK does', () => {
         expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '/x/y' })).toBe('/x/y/credentials.enc');
-        // now-sdk's spelling: forward slashes on every platform.
-        const sdkDefault = join(homedir(), '.now-sdk', 'credentials.enc').replaceAll('\\', '/');
+        // now-sdk's spelling: forward slashes on every platform. It joins twice (home +
+        // .now-sdk, then + credentials.enc), and the second join collapses the leading
+        // `//` of a UNC home (\\server\share\home on Windows) to one slash.
+        const sdkDefault = join(homedir(), '.now-sdk', 'credentials.enc').replaceAll('\\', '/').replace(/^\/\/+/, '/');
         expect(nowSdkCredentialsPath({ SN_SDK_CREDENTIALS_DIR: '' })).toBe(sdkDefault);
         expect(nowSdkCredentialsPath({})).toBe(sdkDefault);
     });
@@ -213,7 +215,7 @@ describe('NowSdkFileSource with the key in the OS keyring', () => {
         const source = new NowSdkFileSource({ env: { SN_SDK_CREDENTIALS_DIR: credentialsDir }, keyring: fakeKeyring(mangled) });
         await expect(source.read()).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE', message: expect.stringContaining('malformed') });
         // The file may still be readable with an env key: never advice that leads to a reset.
-        const failure = await source.read().catch((error: { remediation: string }) => error);
+        const failure = (await source.read().catch((error: unknown) => error)) as { remediation: string };
         expect(failure.remediation).not.toContain('auth --add');
         expect(failure.remediation).toContain('decline any reset');
     });
@@ -302,6 +304,11 @@ describe('decodeNowSdkCredentialsFile', () => {
         expect(remediation).toContain('Do not delete or move the file');
         expect(remediation).toContain('`now-sdk-x auth --add <instance>`');
         expect(remediation).not.toMatch(/`now-sdk auth --add`|move it aside/);
+        // now-sdk-x only saves to sn-credstore with the shim on, and `auth --add`
+        // replaces an existing alias where import would skip it.
+        expect(remediation).toContain('unset SN_CRED_STORE_DISABLE');
+        expect(remediation).toContain('`sn-credstore doctor`');
+        expect(remediation).toContain('Use an alias `sn-credstore list` does not show');
     });
 
     it('refuses a newer format version without calling it corrupt', () => {
