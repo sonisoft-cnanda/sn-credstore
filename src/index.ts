@@ -81,5 +81,5 @@ export { logger } from './logger.js';
  * it there instead of adding a bare `import '.../register'` to its entry point.
  * Importing THIS module still patches nothing; only calling does.
  */
-export { installKeyChainShim, PATCHED_ENV_VAR } from './shim/patch.js';
+export { installKeyChainShim, PATCHED_ENV_VAR, ACTIVE_SYMBOL } from './shim/patch.js';
 export type { ShimHandle } from './shim/patch.js';

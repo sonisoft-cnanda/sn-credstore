@@ -129,14 +129,25 @@ lock is reclaimed.
 ## When you change the SDK-facing surface
 
 The shim asserts the `sdk-cli` version is in a known-good allowlist
-(`KNOWN_GOOD_VERSIONS` in `src/shim/locateSdkCli.ts`) and that all three
-`KeyChain` methods plus the wrapped SDK OAuth/mutation functions exist. Published
-SDK auth source hashes and behavior are pinned in `test/unit/shim/refresh.test.ts`.
+(`KNOWN_GOOD_VERSIONS` in `src/shim/locateSdkCli.ts`), that the `KeyChain` methods
+for the copy's storage layout exist (three up to 4.13; five, with
+`getSecret`/`setSecret`, from 4.14), and that the wrapped SDK OAuth, mutation and
+credential-store functions exist with reviewed source hashes. Published SDK auth
+source hashes and behavior are pinned in `test/unit/shim/refresh.test.ts` and
+`test/unit/shim/realPackage.test.ts`.
 
-If a new SDK version ships, **read the new `keychain/index.js`, `auth/index.js` and
-`auth/OAuth/index.js` before widening the allowlist**. The failure mode of a wrong assumption here is silent: the shim
-patches something that is no longer called, the SDK falls back to the keyring,
+If a new SDK version ships, **read the new `keychain/index.js`, `auth/index.js`,
+`auth/OAuth/index.js` and `auth/credential-store/` before widening the allowlist**
+(`scripts/sdk-watch/review-sdk-version.mjs` diffs them for you). Method presence
+proves nothing: 4.14.0 kept every `KeyChain` method and still moved storage out
+from under the shim. The failure mode of a wrong assumption here is silent: the shim
+patches something that is no longer called, the SDK falls back to its own store,
 and the first write reseeds from a failed read and wipes the store.
+
+Tests that run a real, fully installed SDK must sandbox the SDK's own 4.14+ store
+as well as ours: `SN_SDK_CREDENTIALS_DIR` pointed at a temp dir,
+`SN_SDK_KEY_SOURCE=env` with a random `SN_SDK_ENCRYPTION_KEY`, and `@napi-rs/keyring`
+stubbed (see the keyring guard in `realPackage.test.ts`).
 
 ---
 

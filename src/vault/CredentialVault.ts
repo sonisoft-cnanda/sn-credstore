@@ -170,9 +170,13 @@ export class CredentialVault {
         }, 'import');
     }
 
-    /** Run a complete mutation under one lock, with a baseline isolated from sibling calls. */
-    async withTransaction<T>(fn: () => Promise<T>, op = 'write', removal = false): Promise<T> {
-        return this.runTransaction(fn, op, removal, true);
+    /**
+     * Run a complete mutation under one lock, with a baseline isolated from sibling calls.
+     * `recoverPending: false` skips absorbing pending updates first; only a caller about
+     * to delete everything (which discards them too) should pass it.
+     */
+    async withTransaction<T>(fn: () => Promise<T>, op = 'write', removal = false, recoverPending = true): Promise<T> {
+        return this.runTransaction(fn, op, removal, recoverPending);
     }
 
     private async runTransaction<T>(fn: () => Promise<T>, op: string, removal: boolean, recoverPending: boolean): Promise<T> {
@@ -256,13 +260,52 @@ export class CredentialVault {
         }
     }
 
-    /** Delete the complete store under the same lock used by refresh and writes. */
+    /**
+     * Whether anything is stored, without parsing or locking.
+     *
+     * Backs the 4.14+ SDK's `credentialStore.hasStoredData()`, which gates
+     * `auth --delete all`. That command is the recovery path for an unreadable
+     * store, so this must answer even when the blob would fail validation — hence
+     * the raw store and no keystore parse. A pending sidecar counts as data: it is a
+     * write that has not landed yet.
+     *
+     * A store that cannot be read at all (systemd-creds refusing to decrypt after a
+     * machine change, a corrupt file) also answers `true`, as the SDK's own check
+     * does for an unreadable key: something is there, and `false` would turn the
+     * recovery command into a silent no-op. The deletion that follows reports any
+     * real backend failure itself.
+     */
+    async hasStoredData(): Promise<boolean> {
+        try {
+            const { blob } = await this.store.read();
+            if (blob !== null) return true;
+        } catch (error: unknown) {
+            logger.debug(`hasStoredData: store unreadable (${(error as Error).message}); reporting data present`);
+            return true;
+        }
+        return (await this.pendingSidecars()).length > 0;
+    }
+
+    /**
+     * Delete the complete store under the same lock used by refresh and writes.
+     *
+     * Pending updates go with it: they are writes that never landed, and one left
+     * behind would be absorbed back on the next read. They are deleted rather than
+     * absorbed first, because absorbing reads the main blob — and deleting
+     * everything is the recovery path for a blob that cannot be read.
+     *
+     * They go FIRST. A process that dies after removing the blob but before the
+     * updates would leave one to be replayed onto an empty store, resurrecting
+     * part of it; dying the other way round leaves the whole store as it was.
+     */
     async deletePassword(): Promise<boolean> {
-        return this.withTransaction(async () => {
+        return this.runTransaction(async () => {
+            const dir = dirname(this.options.blobPath);
+            for (const entry of await this.pendingSidecars()) await deleteFileIfExists(join(dir, entry));
             const removed = await this.store.delete();
             this.lastReadStore = null;
             return removed;
-        }, 'delete', true);
+        }, 'delete', true, false);
     }
 
     /** Authorize deletions only within this asynchronous operation. */

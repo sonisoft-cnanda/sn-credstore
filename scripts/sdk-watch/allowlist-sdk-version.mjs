@@ -10,7 +10,8 @@
 //
 // Edits: src/shim/locateSdkCli.ts (set + review note), src/types.ts, README.md,
 // test/unit/shim/assertPatchable.test.ts (exact list), test/unit/shim/realPackage.test.ts
-// (published package the integration test installs). Does not commit or run tests.
+// (NEWEST_SDK, the newest published package the integration tests install). Does not
+// commit or run tests.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -66,10 +67,10 @@ const quoted = allowlisted.map((v) => `'${v}'`).join(', ');
 try {
     edit('src/shim/locateSdkCli.ts', (s) => {
         let out = s.replace(/KNOWN_GOOD_VERSIONS = new Set\(\[[^\]]*\]\)/, `KNOWN_GOOD_VERSIONS = new Set([${quoted}])`);
-        out = out.replace(/every listed release through \d+\.\d+\.\d+ is byte-identical/, `every listed release through ${newest} is byte-identical`);
+        out = out.replace(/The newest reviewed release is \d+\.\d+\.\d+\./, `The newest reviewed release is ${newest}.`);
         const notes = reviews.map((r) => ` * ${r.version}: ${r.verdict === 'skipped-by-operator'
             ? 'reviewed by hand'
-            : `seams match ${r.baseline} (scripts/sdk-watch/review-sdk-version.mjs: ${r.verdict})`}.\n`).join('');
+            : `\`${r.verdict}\` against ${r.baseline} (scripts/sdk-watch/review-sdk-version.mjs)`}.\n`).join('');
         return out.replace(/( \* The registry never published)/, `${notes}$1`);
     });
     edit('src/types.ts', (s) => s.replace(/Verified through @servicenow\/sdk-cli \d+\.\d+\.\d+/, `Verified through @servicenow/sdk-cli ${newest}`));
@@ -92,9 +93,9 @@ try {
     }));
     edit('test/unit/shim/assertPatchable.test.ts', (s) => s.replace(/expect\(\[\.\.\.KNOWN_GOOD_VERSIONS\]\)\.toEqual\(\[[^\]]*\]\)/,
         `expect([...KNOWN_GOOD_VERSIONS]).toEqual([${quoted}])`));
-    // The real-package test installs one published release; keep it on the newest.
-    if (!readFileSync(join(repoRoot, 'test/unit/shim/realPackage.test.ts'), 'utf8').includes(`@servicenow/sdk-cli@${newest}'`)) {
-        edit('test/unit/shim/realPackage.test.ts', (s) => s.replaceAll(/'@servicenow\/sdk-cli@\d+\.\d+\.\d+'/g, `'@servicenow/sdk-cli@${newest}'`));
+    // The real-package tests install the newest published release in full; keep it current.
+    if (!readFileSync(join(repoRoot, 'test/unit/shim/realPackage.test.ts'), 'utf8').includes(`const NEWEST_SDK = '${newest}';`)) {
+        edit('test/unit/shim/realPackage.test.ts', (s) => s.replace(/const NEWEST_SDK = '\d+\.\d+\.\d+';/, `const NEWEST_SDK = '${newest}';`));
     }
 } catch (err) {
     emit({ ok: false, error: err.message, edited, reviews }, 1);

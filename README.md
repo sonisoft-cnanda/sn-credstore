@@ -3,9 +3,10 @@
 Headless-safe credential storage for the ServiceNow SDK.
 
 Supported exact `@servicenow/sdk-cli` versions are `4.9.0`, `4.9.2`,
-`4.10.1`, `4.11.0`, `4.11.2`, `4.12.0`, `4.12.1`, `4.12.2`, `4.13.0`, and
-`4.13.3`. The shim intentionally fails closed for unreviewed versions;
-`KNOWN_GOOD_VERSIONS` in `src/shim/locateSdkCli.ts` is the audited source of truth.
+`4.10.1`, `4.11.0`, `4.11.2`, `4.12.0`, `4.12.1`, `4.12.2`, `4.13.0`, `4.13.3`,
+`4.13.6`, `4.14.0`, `4.14.2`, `4.14.3`, and `4.14.4`. The shim intentionally
+fails closed for unreviewed versions; `KNOWN_GOOD_VERSIONS` in
+`src/shim/locateSdkCli.ts` is the audited source of truth.
 
 Lets non-interactive sessions — SSH, `systemd` units, CI runners, AI agents —
 share the OAuth credentials that the OS keyring cannot serve them, without
@@ -15,9 +16,10 @@ changing how `now-sdk` works for everyone else.
 
 ## The problem
 
-`@servicenow/sdk-cli` stores credentials in the OS keyring. A non-interactive
-session cannot unlock that keyring, **even running as the same user**, so any
-agent, cron job or CI step that shells out to `now-sdk` fails.
+`@servicenow/sdk-cli` stores credentials in the OS keyring — up to 4.13 the whole
+credential blob, and from 4.14 the key that decrypts `~/.now-sdk/credentials.enc`.
+A non-interactive session cannot unlock that keyring, **even running as the same
+user**, so any agent, cron job or CI step that shells out to `now-sdk` fails.
 
 It fails badly, too. The SDK's keychain wrapper is:
 
@@ -66,17 +68,55 @@ npm install -g @sonisoft/sn-credstore
 
 ### Migrate your existing credentials
 
-Run this **from a desktop session on a TTY** — your credentials are currently in
-the keyring, so the wallet will prompt to unlock.
+Run this **from a desktop session on a TTY** — the wallet will prompt to unlock.
+Which source to import from depends on the `now-sdk` you last logged in with:
 
 ```bash
-sn-credstore doctor                        # what is where
-sn-credstore import --from keyring --dry-run   # preview; secrets masked
-sn-credstore import --from keyring             # migrate
+sn-credstore doctor                            # what is where
+# now-sdk 4.14 or newer (~/.now-sdk/credentials.enc exists):
+sn-credstore import --from now-sdk --dry-run   # preview; secrets masked
+sn-credstore import --from now-sdk             # migrate
+# now-sdk 4.13 or older:
+sn-credstore import --from keyring --dry-run
+sn-credstore import --from keyring
 ```
 
-The keyring copy is **left intact** as a rollback path. Pruning it is a separate,
-explicit step (`now-sdk auth --delete all`) — don't do it until you are happy.
+Once any 4.14+ `now-sdk` has run, it copies the keyring blob into
+`credentials.enc` and never updates the keyring blob again, so `--from keyring`
+refuses (that copy can hold stale tokens and miss newer aliases) unless you pass
+`--allow-stale`. It refuses when the selected `credentials.enc` exists, and also
+when now-sdk's encryption key is in the OS keyring: that key is shared by every
+`SN_SDK_CREDENTIALS_DIR`, so it shows a migration even into another directory. If your `now-sdk` runs with `SN_SDK_KEY_SOURCE=env`, set the same
+`SN_SDK_KEY_SOURCE` and `SN_SDK_ENCRYPTION_KEY` for the import.
+
+The SDK's copy is **left intact** as a rollback path, and nothing here removes it.
+
+#### now-sdk's own copy
+
+Leave it in place: a bare `now-sdk` (without `now-sdk-x`) keeps using it, and
+sn-credstore never modifies or deletes it. Do not remove it with
+`now-sdk auth --delete all`, and decline if now-sdk ever offers to reset its stored
+credentials:
+
+- Wherever the shim is installed (`now-sdk-x`, the preload in `NODE_OPTIONS`, a
+  `now-sdk` alias), `auth --delete all` resets the sn-credstore store instead.
+- Without the shim, from 4.14, the delete and the reset both remove the selected
+  `credentials.enc`, the OS-keyring encryption key that every
+  `SN_SDK_CREDENTIALS_DIR` shares (leaving any other directory's file unreadable)
+  and the pre-4.14 keyring entry. now-sdk reports success even when a keyring
+  deletion failed.
+
+If `import --from now-sdk` cannot read the file, do not delete or move it either.
+Check that `SN_SDK_CREDENTIALS_DIR` and `SN_SDK_KEY_SOURCE` match what now-sdk uses.
+To carry on without it, add the aliases to sn-credstore directly with
+`now-sdk-x auth --add <instance>`: through the shim, now-sdk saves only to
+sn-credstore and opens neither its own file nor its keyring key. Two checks first:
+
+- `SN_CRED_STORE_DISABLE` must be unset in that shell. With it set, `now-sdk-x`
+  runs plain now-sdk, which saves to its own store. `sn-credstore doctor` reports
+  it on the `shim switch` row.
+- Use an alias that `sn-credstore list` does not show. Unlike `import`, which skips
+  an alias that exists unless given `--overwrite`, `auth --add` replaces it.
 
 ### Verify
 
@@ -176,7 +216,8 @@ sn-credstore list [--json]                  List aliases (secrets never printed)
 sn-credstore show <alias> [--reveal]        Show one alias; --reveal prints secrets
 sn-credstore use <alias>                    Set the default alias
 sn-credstore delete <alias> | --all         Remove an alias, or every alias
-sn-credstore import --from keyring [--dry-run]  Migrate out of the OS keyring
+sn-credstore import --from now-sdk [--dry-run]  Import from now-sdk 4.14+ (credentials.enc)
+sn-credstore import --from keyring [--dry-run]  Import from the OS keyring (now-sdk up to 4.13)
 sn-credstore import --stdin                 Read a keystore JSON from stdin
 sn-credstore backend                        Show the active backend, probe others
 sn-credstore migrate --to <backend>         Convert between backends
@@ -246,7 +287,9 @@ There is **no silent downgrade** from an encrypted backend to plaintext. If
 `systemd-creds` is selected and unavailable you get an error naming the fallback,
 not a quietly unencrypted file.
 
-**`keyring`.** Read-only. Exists solely for `import --from keyring`.
+**`keyring`.** Read-only. Exists solely for `import --from keyring`. The now-sdk
+4.14+ store is likewise only ever read, by `import --from now-sdk`; it is not a
+backend.
 
 ### Switching backends
 
@@ -292,7 +335,9 @@ does:
   On repeated failure it writes a `.pending-*` sidecar and returns; the next read
   merges and clears it under the lock. Versioned sidecars retain the original
   baseline and explicit removal intent, preserving later default changes.
-  Existing unversioned sidecars remain readable.
+  Existing unversioned sidecars remain readable. Every file named
+  `<store file>.pending-*` beside the store belongs to it (a full delete removes
+  them all), so keep nothing else under that name.
 
 **Honest limit:** if ServiceNow rotates refresh tokens on use, two genuinely
 concurrent refreshes still invalidate one token. The transaction prevents the double
@@ -319,18 +364,18 @@ container). Set `SN_CRED_STORE_ALLOW_PLAINTEXT=1` to let `auto` fall back to
 the file backend, or select it outright: `SN_CRED_STORE=file`.
 
 **Decryption fails after a machine change.** Expected: blobs are bound to
-uid + username + machine-id. Re-import from the keyring, or re-authenticate.
+uid + username + machine-id. Re-import from the SDK's store, or re-authenticate.
 
 **Credentials diverge from a colleague's / an IDE's.** Any `now-sdk` running
-without the shim still reads and writes the OS keyring. `doctor` detects the
-divergence.
+without the shim still reads and writes its own store (the OS keyring up to 4.13,
+`~/.now-sdk/credentials.enc` from 4.14). `doctor` reports both.
 
 ---
 
 ## Known limitations
 
 - **Non-shimmed `now-sdk` diverges.** A colleague, an IDE extension, or a bare
-  `npx @servicenow/sdk` still uses the keyring.
+  `npx @servicenow/sdk` still uses the SDK's own store.
 - **Blobs are host-bound** under `systemd-creds`. Not portable, by design.
 - **Refresh-token rotation** under true concurrency is mitigated, not eliminated.
 - **No headless interactive login.** ServiceNow has no device-code grant.
@@ -348,7 +393,8 @@ npm run lint
 ```
 
 Zero runtime dependencies. `@napi-rs/keyring` is resolved lazily from the SDK's
-own tree, only for `import --from keyring`.
+own tree, only for `import --from keyring` and `import --from now-sdk` (the 4.14+
+encryption key); `credentials.enc` is decoded and decrypted with `node:crypto`.
 
 See [`CLAUDE.md`](./CLAUDE.md) for architecture and [`AGENTS.md`](./AGENTS.md)
 for the rules that apply when an automated agent changes this code.
@@ -366,7 +412,7 @@ MIT
 ## OAuth refresh verification
 
 Use `now-sdk-x` and `nex --cred-store` with the same backend/path. Plain
-`now-sdk` normally reads the OS keyring; it does not synchronize token rotation
+`now-sdk` normally reads its own store; it does not synchronize token rotation
 into this store. An expired access token normally refreshes on use. A revoked or
 expired refresh token needs a new login.
 

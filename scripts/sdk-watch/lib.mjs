@@ -89,7 +89,7 @@ export function knownGoodVersions() {
     return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
 }
 
-/** The auth/OAuth source hashes src/shim/patch.ts accepts. */
+/** The auth/OAuth/credential-store source hashes src/shim/patch.ts accepts. */
 export function reviewedHashes() {
     const source = readFileSync(join(repoRoot, 'src/shim/patch.ts'), 'utf8');
     const set = (name) => {
@@ -97,7 +97,11 @@ export function reviewedHashes() {
         if (!match) throw new Error(`${name} not found in src/shim/patch.ts`);
         return [...match[1].matchAll(/'([0-9a-f]{64})'/g)].map((m) => m[1]);
     };
-    return { auth: set('REVIEWED_AUTH_HASHES'), oauth: set('OAUTH_HASHES') };
+    return {
+        auth: set('REVIEWED_AUTH_HASHES'),
+        oauth: set('OAUTH_HASHES'),
+        credentialStore: set('REVIEWED_CREDENTIAL_STORE_HASHES'),
+    };
 }
 
 export function newestOf(versions) {

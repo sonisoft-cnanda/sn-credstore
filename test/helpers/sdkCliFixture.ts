@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
-import { access, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { sanitizeProcessError } from '../../src/redact.js';
+import { moduleInternals } from '../../src/shim/locateSdkCli.js';
 
 const execFileAsync = promisify(execFile);
 const fixtureRoot = resolve(process.cwd(), '.fixtures', 'sdk-cli');
@@ -70,4 +71,33 @@ export async function ensureSdkCliFixture(version: string): Promise<SdkCliFixtur
         await rm(staging.base, { recursive: true, force: true });
     }
     return fixture;
+}
+
+/** credential-store/file-store's exports the shim turns into tripwires. */
+export const FILE_STORE_TRIPWIRES = ['readEncryptedFile', 'writeEncryptedFileAtomic', 'deleteEncryptedFile'] as const;
+
+/**
+ * Put a stand-in for credential-store/file-store.js in the module cache.
+ *
+ * A fixture is the bare sdk-cli tarball, so file-store's own dependencies
+ * (@servicenow/sdk-build-core, the SDK logger) are not installed and the real
+ * module cannot load. Patching credential-store replaces three of its exports;
+ * this gives the shim that module object where credential-store's own require
+ * would have left it, after checking the published file still exports each by
+ * name. Each stand-in fails if it is ever called. Installed consumers load the
+ * real module (see the bootstrap tests).
+ */
+export async function seedFileStore(credentialStorePath: string): Promise<Record<string, unknown>> {
+    const fileStorePath = credentialStorePath.replace(/index\.js$/, 'file-store.js');
+    const source = await readFile(fileStorePath, 'utf8');
+    for (const name of FILE_STORE_TRIPWIRES) {
+        if (!source.includes(`exports.${name} = ${name};`)) throw new Error(`the published file-store no longer exports ${name}`);
+    }
+    const standIn: Record<string, unknown> = {};
+    for (const name of FILE_STORE_TRIPWIRES) {
+        standIn[name] = (): never => { throw new Error(`file-store.${name} reached`); };
+    }
+    const cache = (moduleInternals._cache ??= {}) as Record<string, { exports: unknown; loaded?: boolean }>;
+    cache[fileStorePath] = { exports: standIn, loaded: true };
+    return standIn;
 }

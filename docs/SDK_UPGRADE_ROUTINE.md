@@ -119,7 +119,13 @@ Existing scripts it builds on: `scripts/headless-candidates.sh`, `scripts/verify
 
 For calibration: 4.13.0/4.13.3 came out `seams-identical` (MFA prompt in `basic-auth/UISession.js`,
 a `sdk-api` refactor). 4.12.0 would be `seams-changed`, because `auth/index.d.ts` gained
-`credentialProvider`; that release did need a real review.
+`credentialProvider`; that release did need a real review. 4.13.6 was `identical` to 4.13.3.
+4.14.0 was `seams-changed` and needed shim changes, not just an allowlist entry: storage moved
+from the keyring blob to `~/.now-sdk/credentials.enc`, with the encryption key in the keyring
+(the credential-store layout; see CLAUDE.md "The seam"). Every `KeyChain` method still existed —
+a method-presence check would have passed it, and `deletePassword` had started deleting the
+encryption key. 4.14.2 was `seams-changed` again (`credential-store/key-provider.js`: key stored
+as base64 text, `SN_SDK_KEY_SOURCE=env`); 4.14.3 and 4.14.4 were `identical` to 4.14.2.
 
 ### Engineer steps
 

@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { execFileSync, execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { sanitizeProcessError } from '../../../src/redact.js';
+import { requireOption } from '../../helpers/nodeOptions.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -98,6 +100,24 @@ function headlessEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     // spawned CLI makes `auth --list` report "No credentials found" no matter
     // what the store holds — which looks exactly like the bug under test.
     delete env.NODE_ENV;
+
+    // SDK 4.14+ keeps its own store in ~/.now-sdk/credentials.enc with the key in
+    // the OS keyring. Stock `now-sdk` runs here without the shim, so keep it off
+    // both: a run-owned directory, and a random key from the environment so it
+    // never opens the keyring. Without keyctl (or on macOS, where stripping D-Bus
+    // leaves the login keychain reachable) a keyring-sourced 4.14 would otherwise
+    // migrate the developer's legacy blob and leave a real key behind for a file
+    // this test then deletes.
+    env.SN_SDK_CREDENTIALS_DIR = join(dir, 'now-sdk');
+    env.SN_SDK_KEY_SOURCE = 'env';
+    env.SN_SDK_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    // 4.14.0 predates SN_SDK_KEY_SOURCE and always uses the keyring, and older SDKs
+    // and `doctor` read the legacy entry. No child may reach the real keyring, so
+    // @napi-rs/keyring is a stub that refuses every entry: to the SDK that reads as
+    // the locked keyring of a headless session. NODE_OPTIONS is replaced, not
+    // appended to: an inherited --require that loaded the SDK first would bind the
+    // real keyring before the stub installed.
+    env.NODE_OPTIONS = requireOption(keyringStub);
     return env;
 }
 
@@ -125,10 +145,24 @@ async function runHeadless(cmd: string, args: string[], env: NodeJS.ProcessEnv):
 
 let dir: string;
 let blobPath: string;
+let keyringStub: string;
 
 beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'sncs-headless-'));
     blobPath = join(dir, 'credentials.json');
+    keyringStub = join(dir, 'keyring-stub.cjs');
+    await writeFile(keyringStub, `'use strict';
+const Module = require('node:module');
+const load = Module._load;
+Module._load = function (request, ...rest) {
+    if (request === '@napi-rs/keyring') {
+        // Recorded on stderr, so a test can tell an attempt from a store that never looked.
+        const refuse = () => { process.stderr.write('KEYRING_ENTRY_OPENED\\n'); throw new Error('OS keyring unavailable (test stub)'); };
+        return { Entry: class { constructor() { refuse(); } }, AsyncEntry: class { constructor() { refuse(); } } };
+    }
+    return load.call(this, request, ...rest);
+};
+`);
 
     // A plaintext store keeps this test independent of systemd availability;
     // the encrypted backend has its own coverage.
@@ -200,14 +234,29 @@ describe('headless session', () => {
 
     it('does not fall back to the OS keyring when the store is unreadable', async () => {
         // Silent fallback is the dangerous case: the SDK would then see null and
-        // its next write would wipe the store.
+        // its next write would wipe the store. A directory at the store path cannot
+        // be read by anyone, root included.
+        const unreadable = join(dir, 'unreadable.json');
+        await mkdir(unreadable, { recursive: true });
         const out = await runHeadless(
             process.execPath,
             [join(pkgRoot, 'bin', 'sn-credstore.js'), 'list'],
-            headlessEnv({ SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: join(dir, 'does-not-exist.json') }),
+            headlessEnv({ SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: unreadable }),
         );
-        expect(out).toMatch(/No credentials stored/);
+        expect(out).toMatch(/could not read/i);
+        expect(out).not.toMatch(/No credentials stored/);
         expect(out).not.toContain('headlessfixture');
+        expect(out).not.toContain('KEYRING_ENTRY_OPENED');
+        if (!hasNowSdk) return;
+        // Through the shim as the SDK uses it: an empty answer here ("No credentials
+        // found") would be the silent fallback, and its next write would wipe the store.
+        const wrapped = await runHeadless(process.execPath, [wrapper, 'auth', '--list'],
+            headlessEnv({ SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: unreadable }));
+        // The shim's read error, so a wrapper that failed to start cannot pass.
+        expect(wrapped).toMatch(/could not read/i);
+        expect(wrapped).not.toContain('No credentials found');
+        expect(wrapped).not.toContain('headlessfixture');
+        expect(wrapped).not.toContain('KEYRING_ENTRY_OPENED');
     });
 
     (hasNowSdk ? it : it.skip)(

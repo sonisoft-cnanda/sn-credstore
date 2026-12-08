@@ -8,18 +8,35 @@ import { ResolvedConfig, SYSTEMD_CRED_NAME } from '../../config.js';
 import { createStore, probeAll } from '../../store/StoreFactory.js';
 import { detectSystemdUserCredsSupport } from '../../store/systemdSupport.js';
 import { KeyringStore } from '../../store/KeyringStore.js';
-import { findSdkCliCandidates, KNOWN_GOOD_VERSIONS } from '../../shim/locateSdkCli.js';
+import { NowSdkFileSource } from '../../store/NowSdkFileSource.js';
+import { findSdkCliCandidates, KNOWN_GOOD_VERSIONS, storageLayoutFor } from '../../shim/locateSdkCli.js';
 import { PATCHED_ENV_VAR } from '../../shim/patch.js';
-import { parseKeyStore } from '../../types.js';
+import { KeyStore, parseKeyStore } from '../../types.js';
+import { copyKeyStore } from '../../vault/transfer.js';
 import { describeProblems, findCredentialProblems } from '../../validate.js';
 import { stat } from 'node:fs/promises';
 import { hasFlag } from '../main.js';
 import { isCredentialStoreError } from '../../errors.js';
 
-interface Check {
+export interface Check {
     name: string;
     ok: boolean;
     detail: string;
+}
+
+/**
+ * Whether SN_CRED_STORE_DISABLE is set. A bare `sn-credstore` is never preloaded, so
+ * "shim installed" cannot show this; recovery advice that relies on `now-sdk-x`
+ * saving to sn-credstore points here. Informational: it does not decide the exit code.
+ */
+export function shimSwitchCheck(config: Pick<ResolvedConfig, 'disabled'>): Check {
+    return config.disabled
+        ? {
+              name: 'shim switch',
+              ok: false,
+              detail: 'SN_CRED_STORE_DISABLE is set: now-sdk-x and the preload run plain now-sdk, which uses its own store',
+          }
+        : { name: 'shim switch', ok: true, detail: 'on (SN_CRED_STORE_DISABLE is not set)' };
 }
 
 export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise<number> {
@@ -36,6 +53,8 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
                 : 'no — this process was not preloaded (expected for a bare `sn-credstore` run)',
     });
 
+    checks.push(shimSwitchCheck(config));
+
     // SDK copies. Multiple installs are normal; unknown versions are not.
     const candidates = findSdkCliCandidates();
     for (const c of candidates) {
@@ -43,7 +62,8 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
         checks.push({
             name: `sdk-cli ${c.version ?? 'unknown'}`,
             ok: known,
-            detail: `${c.packageRoot}${known ? '' : '  <-- NOT in the verified list; the shim will refuse it'}`,
+            detail: `${c.packageRoot} (${storageLayoutFor(c.keychainPath)} layout)` +
+                `${known ? '' : '  <-- NOT in the verified list; the shim will refuse it'}`,
         });
     }
     if (candidates.length === 0) {
@@ -126,8 +146,33 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
         checks.push({ name: 'systemd-creds key', ok: true, detail: `--with-key=${config.systemdKey}, --name=${SYSTEMD_CRED_NAME}` });
     }
 
-    // Drift: a non-preloaded `now-sdk` still reads and writes the OS keyring, so
-    // the two stores can diverge silently. Report it rather than pretend.
+    // Drift: a non-preloaded `now-sdk` still reads and writes its own store, so
+    // the two can diverge silently. Report it rather than pretend. Which store
+    // that is depends on its version: 4.14+ uses credentials.enc and freezes the
+    // keyring blob once credentials.enc exists; older releases use the keyring blob.
+    const sdkStore = new NowSdkFileSource({ timeoutMs: 5000 });
+    const sdkStoreExists = sdkStore.exists();
+    if (sdkStoreExists) {
+        try {
+            const { blob } = await sdkStore.read();
+            // The importer's own validation: an entry it would reject is not reported as importable.
+            let parsed: KeyStore | null;
+            try { parsed = blob === null ? {} : copyKeyStore(parseKeyStore(blob)); }
+            catch { parsed = null; }
+            const sAliases = Object.keys(parsed ?? {});
+            checks.push({
+                name: 'now-sdk 4.14+ drift',
+                ok: true,
+                // Decrypting is not the same as holding a keystore: import would refuse it.
+                detail: parsed === null
+                    ? `${sdkStore.path} decrypts, but does not hold a valid keystore; import --from now-sdk would refuse it`
+                    : `${sdkStore.path} holds ${sAliases.length} alias(es): ${sAliases.join(', ') || '(none)'} — ` +
+                      'a bare `now-sdk` 4.14+ (without the wrapper) uses these; import with: sn-credstore import --from now-sdk',
+            });
+        } catch (err) {
+            checks.push({ name: 'now-sdk 4.14+ drift', ok: true, detail: `${sdkStore.path} present but unreadable here (${(err as Error).message})` });
+        }
+    }
     try {
         const keyring = new KeyringStore(5000);
         if (await keyring.isAvailable()) {
@@ -140,7 +185,9 @@ export async function cmdDoctor(argv: string[], config: ResolvedConfig): Promise
                     kAliases.length === 0
                         ? 'keyring is empty'
                         : `keyring still holds ${kAliases.length} alias(es): ${kAliases.join(', ')} — ` +
-                          `a bare \`now-sdk\` (without the wrapper) would use these instead`,
+                          (sdkStoreExists
+                              ? 'a frozen pre-4.14 copy; only a bare `now-sdk` older than 4.14 would use it'
+                              : 'a bare `now-sdk` (without the wrapper) would use these instead'),
             });
         }
     } catch (err) {

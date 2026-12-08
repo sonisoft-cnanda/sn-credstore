@@ -1,4 +1,5 @@
 import {createServer} from 'node:http';
+import {randomBytes} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {mkdtemp, writeFile, readFile, readdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -37,10 +38,18 @@ const server = createServer(async (request, response) => {
 await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
 const address = server.address();
 const instanceUrl = 'http://127.0.0.1:' + address.port;
+// The SDK's own 4.14+ store is sandboxed too: if the shim ever let a write through,
+// it would land here (and fail the final check) rather than in ~/.now-sdk or the keyring.
+const sdkCredentialsDir = join(sandbox, 'now-sdk');
 const env = {...process.env, SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: path,
-    SN_CRED_STORE_ENABLE: '1', SN_SDK_HOME: sdkHome, SN_SDK_TELEMETRY: '0'};
+    SN_CRED_STORE_ENABLE: '1', SN_SDK_HOME: sdkHome, SN_SDK_TELEMETRY: '0',
+    SN_SDK_CREDENTIALS_DIR: sdkCredentialsDir, SN_SDK_KEY_SOURCE: 'env', SN_SDK_ENCRYPTION_KEY: randomBytes(32).toString('base64')};
 for (const key of ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'DISPLAY', 'WAYLAND_DISPLAY',
     'SN_SDK_SESSION_TOKEN', 'SN_SDK_SESSION_BEARER_TOKEN', 'SN_SDK_NODE_ENV', 'SN_CRED_STORE_DISABLE']) delete env[key];
+// SDK children never reach the real keyring: 4.14.0 ignores the env key above, and
+// the login's kernel keyring is reachable without D-Bus. Replaced, not appended to.
+// Quoted, backslashes and quotes escaped: NODE_OPTIONS otherwise splits a path with a space.
+env.NODE_OPTIONS = `--require "${join(root, 'scripts', 'keyring-refuse.cjs').replace(/[\\"]/g, '\\$&')}"`;
 const config = {store: 'file', blobPath: path, systemdKey: 'host', allowPlaintext: true, lockTimeoutMs: 60000, disabled: false};
 assert.equal((await listAliases(config)).path, path);
 async function seed() {
@@ -143,6 +152,8 @@ try {
         await verify();
         process.stdout.write('PASS: real nex query refreshes and persists credentials\n');
     }
+    await assert.rejects(readdir(sdkCredentialsDir), {code: 'ENOENT'});
+    process.stdout.write('PASS: the SDK\'s own credential store was never written\n');
 } finally {
     await new Promise(resolveClose => server.close(resolveClose));
     await rm(sandbox, {recursive: true, force: true});

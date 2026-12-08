@@ -24,7 +24,9 @@ COMMANDS
   show <alias> [--reveal]             Show one alias; --reveal prints secrets
   use <alias>                         Set the default alias
   delete <alias> | --all              Remove an alias, or every alias
-  import --from keyring [--dry-run]   Migrate credentials out of the OS keyring
+  import --from now-sdk [--dry-run]   Import from now-sdk 4.14+ (~/.now-sdk/credentials.enc)
+  import --from keyring [--dry-run]   Import from the OS keyring (now-sdk up to 4.13)
+                                      (refused once a 4.14+ store exists; --allow-stale)
   import --stdin                      Read a keystore JSON from stdin
   backend                             Show the active backend and probe others
   migrate --to <backend>              Convert the store between backends

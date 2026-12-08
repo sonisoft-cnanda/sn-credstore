@@ -7,6 +7,7 @@
 import { ResolvedConfig } from '../../config.js';
 import { listAliases } from '../../api.js';
 import { hasFlag } from '../main.js';
+import { NowSdkFileSource } from '../../store/NowSdkFileSource.js';
 
 export async function cmdList(argv: string[], config: ResolvedConfig): Promise<number> {
     const summary = await listAliases(config);
@@ -25,9 +26,13 @@ export async function cmdList(argv: string[], config: ResolvedConfig): Promise<n
     }
 
     if (summary.aliases.length === 0) {
+        // now-sdk 4.14+ keeps its logins in credentials.enc and freezes the keyring copy,
+        // so suggest the file when it exists; the keyring then only holds older logins.
+        const sdkFile = new NowSdkFileSource();
+        const from = sdkFile.exists() ? 'now-sdk' : 'keyring';
         process.stdout.write(
             `No credentials stored in ${summary.description}\n\n` +
-                `Import existing ones:  sn-credstore import --from keyring\n` +
+                `Import existing ones:  sn-credstore import --from ${from}\n` +
                 `Or add a new one:      now-sdk-x auth --add <instance>\n`,
         );
         return 0;

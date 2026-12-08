@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
-import { mkdtemp, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CredentialVault } from '../../../src/vault/CredentialVault.js';
@@ -70,6 +70,37 @@ describe('getPassword — null means empty only', () => {
 
         await expect(makeVault(store).getPassword()).rejects.toMatchObject({ code: 'STORE_CORRUPT' });
         expect((await readdir(dir)).some((f) => f.includes('.corrupt.'))).toBe(true);
+    });
+});
+
+describe('hasStoredData — gates the SDK 4.14+ `auth --delete all` recovery path', () => {
+    it('is false only for a genuinely empty store', async () => {
+        const store = new FileStore(blobPath);
+        expect(await makeVault(store).hasStoredData()).toBe(false);
+        await store.write(blobOf(oauth('a', 3600)));
+        expect(await makeVault(store).hasStoredData()).toBe(true);
+    });
+
+    it('is true for a blob that would fail validation, without quarantining it', async () => {
+        const store = new FileStore(blobPath);
+        await store.write('{not json at all');
+        expect(await makeVault(store).hasStoredData()).toBe(true);
+        expect((await readdir(dir)).some((f) => f.includes('.corrupt.'))).toBe(false);
+    });
+
+    it('is true when the backend cannot read at all, so the reset still runs', async () => {
+        const unreadable: ICredentialStore = {
+            id: 'systemd-creds',
+            writable: true,
+            isAvailable: async () => true,
+            read: async (): Promise<StoreReadResult> => {
+                throw new Error('decryption failed');
+            },
+            write: async () => 'v1',
+            delete: async () => true,
+            describe: () => 'unreadable',
+        };
+        expect(await makeVault(unreadable).hasStoredData()).toBe(true);
     });
 });
 
@@ -183,6 +214,40 @@ describe('setPassword — the store-wipe guard', () => {
 
         expect(Object.keys(JSON.parse(blob!)).sort()).toEqual(['a', 'b']);
         expect((await readdir(dir)).some((f) => f.includes('.pending-'))).toBe(false);
+    });
+
+    it('deletes pending updates with the store, even when the store cannot be read', async () => {
+        // `auth --delete all` recovers an unreadable store. Absorbing a pending update
+        // first would read it and fail; leaving the update would bring it back.
+        await writeFile(blobPath, '{not valid json', { mode: 0o600 });
+        const { writeFileAtomic } = await import('../../../src/store/atomicFile.js');
+        await writeFileAtomic(`${blobPath}.pending-123`, blobOf(oauth('b', 9999)));
+        const vault = makeVault(new FileStore(blobPath));
+        expect(await vault.hasStoredData()).toBe(true);
+
+        await expect(vault.deletePassword()).resolves.toBe(true);
+
+        expect((await readdir(dir)).filter((f) => f === 'credentials.json' || f.includes('.pending-'))).toEqual([]);
+        expect(await vault.getPassword()).toBeNull();
+    });
+
+    it('drops pending updates before the store, so a failed delete never leaves a partial store', async () => {
+        // If the blob went first, a delete that died in between would leave an update
+        // to be replayed onto an empty store: alias b back, alias a gone.
+        const store = new FileStore(blobPath);
+        await store.write(blobOf(oauth('a', 9999), { ...oauth('b', 9999), isDefault: false }));
+        const { writeFileAtomic } = await import('../../../src/store/atomicFile.js');
+        await writeFileAtomic(`${blobPath}.pending-123`, blobOf({ ...oauth('b', 19999), isDefault: false }));
+        const failing: ICredentialStore = {
+            id: 'file', writable: true, isAvailable: async () => true, describe: () => 'fixture',
+            read: () => store.read(), write: (blob, version) => store.write(blob, version),
+            delete: async () => { throw new Error('fixture: process died mid-delete'); },
+        };
+
+        await expect(makeVault(failing).deletePassword()).rejects.toThrow('mid-delete');
+
+        expect((await readdir(dir)).some((f) => f.includes('.pending-'))).toBe(false);
+        expect(Object.keys(JSON.parse((await makeVault(store).getPassword())!)).sort()).toEqual(['a', 'b']);
     });
 });
 

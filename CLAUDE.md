@@ -9,7 +9,8 @@ broken.
 
 ## Project Overview
 
-`@servicenow/sdk-cli` stores credentials in the OS keyring. Non-interactive
+`@servicenow/sdk-cli` stores credentials in the OS keyring (up to 4.13) or in
+`~/.now-sdk/credentials.enc` under a key kept in the OS keyring (4.14+). Non-interactive
 sessions cannot unlock it — even as the same user — and the SDK swallows the
 failure and reports "Default Credential has not been set", which is
 indistinguishable from having no credentials at all.
@@ -21,9 +22,51 @@ locked through durable persistence.
 
 ## The seam
 
+Two storage layouts, detected per `sdk-cli` copy by whether
+`dist/auth/credential-store/index.js` exists next to the keychain
+(`storageLayoutFor` in `src/shim/locateSdkCli.ts`). Both share one vault.
+
+**keychain layout (up to 4.13).**
 `node_modules/@servicenow/sdk-cli/dist/auth/keychain/index.js` — 43 lines of
 CommonJS, three methods, hardcoded `service='ServiceNow'`, `account='now-sdk'`,
-storing `JSON.stringify({[alias]: {isDefault, alias, creds}})`.
+storing `JSON.stringify({[alias]: {isDefault, alias, creds}})`. The shim
+redirects the three `KeyChain.prototype` methods to the vault.
+
+**credential-store layout (4.14+).** `dist/auth/credential-store/index.js`
+encrypts the same JSON with AES-256-GCM into `credentials.enc`; `KeyChain` gains an
+account parameter and `getSecret`/`setSecret`, and now holds the *encryption key*
+(account `now-sdk-credentials-key`). The shim replaces credential-store's four
+exports (`read`, `write`, `hasStoredData`, `reset`) with vault-backed versions and
+turns every `KeyChain` method into a `SHIM_PRECONDITION_FAILED` tripwire: only
+credential-store reaches `KeyChain` in this layout, so a call landing there came
+through an unreviewed path — and redirecting it would be destructive, because
+`deletePassword` now deletes the key. credential-store/file-store's reader and
+two mutators (`readEncryptedFile`, `writeEncryptedFileAtomic`,
+`deleteEncryptedFile`) become tripwires too: a reference to the published
+`reset`/`write` taken before the shim installed (an ESM import snapshots
+CommonJS exports) would otherwise unlink `credentials.enc` before reaching the
+KeyChain tripwire, and a captured `read` with `SN_SDK_KEY_SOURCE=env` would
+decrypt the SDK's own copy without touching the keyring.
+
+Installing sets `NOW_SDK_KEYCHAIN_PATCHED=1` (inherited by child processes) and
+`globalThis[ACTIVE_SYMBOL]` (`Symbol.for('@sonisoft/sn-credstore.active')`, this
+process only). Code deciding whether *this* process's SDK storage is the vault
+must use the symbol: a child that runs the SDK natively inherits the variable. The credential-store source is
+hash-checked (`REVIEWED_CREDENTIAL_STORE_HASHES`), and the auth hash must agree
+with the layout on disk (`CREDENTIAL_STORE_AUTH_HASHES`).
+
+In both layouts a captured delete (`removeCredentials('all')` reaching
+`deletePassword` or `reset` outside the transaction wrapper) fails closed like
+any other captured mutation. `--delete all` itself does not absorb pending
+updates first: it is the recovery path for a store that cannot be read, and the
+vault's `deletePassword` removes pending updates along with the blob.
+
+The SDK's own 4.14+ store is never written or deleted by this package; only
+`import --from now-sdk` (`src/store/NowSdkFileSource.ts`) reads it, without
+migrating, prompting or resetting. Its path comes from `src/store/sdkPath.ts`, a port
+of the `pathe` join now-sdk uses: do not swap in `node:path`, which names a different
+file for some `SN_SDK_CREDENTIALS_DIR` values (backslashes, UNC prefixes, drive
+letters). The QA gate's `sdk-path-<version>` step checks it against each SDK.
 
 Two facts, established empirically, shape the whole design:
 
@@ -38,7 +81,10 @@ Two facts, established empirically, shape the whole design:
    patches the wrong one about half the time. Hence the `Module._load` hook.
 
 Patch `KeyChain.prototype` — **never** `exports.KeyChain` and never the instance.
-Replacing the class export is a no-op once the singleton exists. OAuth and mutation
+Replacing the class export is a no-op once the singleton exists. The same holds
+for credential-store: `auth/index.js` reaches it through `__importStar`, which
+returns the module's own exports object, so replacing its function properties
+takes effect at call time. OAuth and mutation
 functions are separate reviewed seams: patch their module function properties.
 `getRefreshedCredentials` calls `OAuth.refreshAccessToken` dynamically even when
 an application captured `getCredentials` before shim installation. The wrapper
