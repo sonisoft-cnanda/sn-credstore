@@ -100,6 +100,26 @@ describe('native auth without SDK resolution', () => {
         expect(JSON.parse(run(['--list', '--json']).output).credentials[0].username).toBe('concurrent');
     });
 
+    it.each([
+        ['empty refresh token', { refresh_token: '' }],
+        ['millisecond expiry', { expires_at: 1_800_000_000_000 }],
+    ])('repairs a login with a legacy %s and keeps unrelated fields', (_label, fields) => {
+        const initial = JSON.parse(readFileSync(store, 'utf8'));
+        const creds = {
+            type: 'oauth', instanceUrl: 'https://demo.service-now.com', token_type: 'Bearer',
+            access_token: 'fixture-access', refresh_token: 'fixture-refresh', expires_at: 1_800_000_000, ...fields,
+        };
+        const unrelated = { alias: 'other', isDefault: false, creds: { ...creds, extra: { preserved: true } }, source: 'legacy' };
+        initial.a.creds = creds;
+        initial.other = unrelated;
+        writeFileSync(store, JSON.stringify(initial));
+
+        expect(run(add('a')).status).toBe(0);
+        const saved = JSON.parse(readFileSync(store, 'utf8'));
+        expect(saved.a).toMatchObject({ alias: 'a', isDefault: true, creds: { type: 'basic', username: 'tester' } });
+        expect(saved.other).toEqual(unrelated);
+    });
+
     it('resolves the vendor only on an explicit SDK route', () => {
         expect(run(['--help']).output).toContain('Native ServiceNow');
         expect(run(['--sdk', '--help']).output).toContain('SN_SDK_HOME');

@@ -5,6 +5,8 @@ import { CredentialStoreError } from '../errors.js';
 import type { OAuthCred } from '../types.js';
 import { DEFAULT_SDK_CLIENT_ID, isToken, parseTokens, postTokenGrant, tokenFields } from './tokens.js';
 
+const CLIENT_GRANT = Symbol.for('@sonisoft/sn-credstore.client-grant');
+
 function httpsOrigin(value: string | undefined): string | undefined {
     if (!value || !/^https:\/\/[^\s@/?#\\]+\/?$/i.test(value)) return undefined;
     return URL.canParse(value) ? new URL(value).origin : undefined;
@@ -133,7 +135,7 @@ export async function resolveClientOAuth(config: ClientConfig): Promise<OAuthCre
         grant_type: 'client_credentials',
         client_id: config.clientId,
         client_secret: secret,
-    }, '', remedy).then(token => ({ ...token, token_type: 'Bearer', refresh_token: '' }));
+    }, '', remedy).then(token => ({ ...token, token_type: 'Bearer', refresh_token: '', [CLIENT_GRANT]: true }));
     try {
         const token = await entry.pending;
         entry.token = token;
@@ -151,7 +153,8 @@ export async function resolveClientOAuth(config: ClientConfig): Promise<OAuthCre
 /** Evict only the cached machine token that received the HTTP 401. */
 export function invalidateClientToken(credential: OAuthCred): void {
     const cached = clientCache?.token;
-    if (credential.refresh_token === '' && cached?.instanceUrl === credential.instanceUrl && cached.access_token === credential.access_token) {
+    if (Object.getOwnPropertyDescriptor(credential, CLIENT_GRANT)?.value === true &&
+        cached?.instanceUrl === credential.instanceUrl && cached.access_token === credential.access_token) {
         clientCache = undefined;
     }
 }

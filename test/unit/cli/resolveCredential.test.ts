@@ -11,6 +11,7 @@ import { cmdAuth } from '../../../src/cli/commands/auth.js';
 import type { KeyStore, OAuthCred } from '../../../src/types.js';
 
 const origin = 'https://instance.example.invalid';
+const clientGrant = Symbol.for('@sonisoft/sn-credstore.client-grant');
 const now = 1_800_000_000;
 const auth: OAuthCred = {
     type: 'oauth', instanceUrl: origin, token_type: 'Bearer', access_token: 'synthetic-old-access',
@@ -56,11 +57,72 @@ describe('native credential resolution', () => {
         expect(fetch).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['empty refresh token', { refresh_token: '' }, 'AUTH_INVALID_GRANT'],
+        ['missing refresh token', { refresh_token: undefined }, 'AUTH_INVALID_GRANT'],
+        ['millisecond expiry', { expires_at: 1_800_000_000_000 }, 'STORE_CORRUPT'],
+    ])('allows login to repair a selected alias with %s while keeping transfer strict', async (_label, fields, code) => {
+        const broken = { ...auth, ...fields, extra: { legacy: true } };
+        const store = { ...fixture, saved: { ...fixture.saved, creds: broken } };
+        const original = JSON.stringify(store);
+        await writeFile(blobPath, original);
+        await expect(resolveCredential()).rejects.toMatchObject({ code, remediation: 'Sign in again for the selected alias.' });
+        const vault = vaultFor(loadConfig());
+        await expect(vault.readCredentialSnapshot()).rejects.toMatchObject({ code: 'STORE_CORRUPT' });
+        await expect(vault.applyCredentialChanges([{ alias: 'basic', expected: fixture.basic!.creds, creds: fixture.basic!.creds }]))
+            .rejects.toMatchObject({ code: 'STORE_CORRUPT' });
+        const expected = await vault.readCredentialForLogin('saved');
+        await expect(vault.saveCredentialForLogin({ alias: 'saved', expected, creds: { ...auth, refresh_token: '' } }))
+            .rejects.toMatchObject({ code: 'STORE_CORRUPT' });
+        expect(await readFile(blobPath, 'utf8')).toBe(original);
+        await vault.saveCredentialForLogin({ alias: 'saved', expected, creds: fixture.basic!.creds });
+        expect(JSON.parse(await readFile(blobPath, 'utf8'))).toEqual({ ...fixture, saved: { ...fixture.saved, creds: fixture.basic!.creds } });
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('detects a concurrent change to an unknown field on the malformed login', async () => {
+        const broken = { ...auth, refresh_token: '', extra: { revision: 1 } };
+        const store = { ...fixture, saved: { ...fixture.saved, creds: broken } };
+        await writeFile(blobPath, JSON.stringify(store));
+        const vault = vaultFor(loadConfig());
+        const expected = await vault.readCredentialForLogin('saved');
+        broken.extra.revision = 2;
+        const peerUpdate = JSON.stringify(store);
+        await vaultFor(loadConfig()).withTransaction(() => writeFile(blobPath, peerUpdate), 'concurrent-login');
+        const failure: unknown = await vault.saveCredentialForLogin({ alias: 'saved', expected, creds: fixture.basic!.creds }).catch(error => error);
+        expect(failure).toMatchObject({ code: 'CREDENTIAL_CONFLICT', aliases: ['saved'] });
+        expect(String(failure)).not.toContain(auth.refresh_token);
+        expect(await readFile(blobPath, 'utf8')).toBe(peerUpdate);
+    });
+
+    it('rejects corrupt alias metadata without exposing the raw store or writing quarantine files', async () => {
+        const corrupt = 'broken fixture containing a private value';
+        await writeFile(blobPath, corrupt);
+        const failure: unknown = await listAliases().catch(error => error);
+        expect(failure).toMatchObject({ code: 'STORE_CORRUPT', remediation: 'Preserve the store and inspect it with sn-credstore doctor.' });
+        expect(String(failure)).not.toContain(corrupt);
+        expect(await readFile(blobPath, 'utf8')).toBe(corrupt);
+        expect(await readdir(dir)).toEqual(['credentials.json']);
+    });
+
+    it('leaves a valid refresh token unconsumed when an unrelated credential would block persistence', async () => {
+        const unrelated = { alias: 'legacy', isDefault: false, creds: { ...auth, expires_at: (now + 3600) * 1000 } };
+        const original = JSON.stringify({ ...fixture, legacy: unrelated });
+        await writeFile(blobPath, original);
+        await expect(resolveCredential('saved')).rejects.toMatchObject({
+            code: 'STORE_CORRUPT', message: expect.stringContaining('alias "legacy" has an invalid expires_at field'),
+        });
+        expect(fetch).not.toHaveBeenCalled();
+        expect(await readFile(blobPath, 'utf8')).toBe(original);
+        expect((await readdir(dir)).filter(name => !name.endsWith('.lock.queue'))).toEqual(['credentials.json']);
+    });
+
     it('refreshes the default credential once under contention and preserves all aliases', async () => {
         const mock = jest.mocked(fetch).mockImplementationOnce(async () => Response.json(renewed));
         process.env.SDK_OAUTH_APP_CLIENT_ID = 'fixture-public-client';
         const results = await Promise.all(Array.from({ length: 20 }, (_, index) => resolveCredential(index % 2 ? 'duplicate' : undefined)));
         expect(results.every(cred => cred.type === 'oauth' && cred.refresh_token === renewed.refresh_token)).toBe(true);
+        expect(results.every(cred => !Object.hasOwn(cred, clientGrant))).toBe(true);
         expect(mock).toHaveBeenCalledTimes(1);
         const [url, options] = mock.mock.calls[0]!;
         expect(String(url)).toBe(`${origin}/oauth_token.do`);
@@ -73,6 +135,20 @@ describe('native credential resolution', () => {
         expect(stored.duplicate!.isDefault).toBe(false);
         expect(stored.basic).toEqual(fixture.basic);
         expect(stored.saved!.creds).toEqual(stored.duplicate!.creds);
+    });
+
+    it('persists a genuine rotation even when the new token has a shorter expiry', async () => {
+        const current = { ...auth, expires_at: now + 900 };
+        await writeFile(blobPath, JSON.stringify({
+            ...fixture, saved: { ...fixture.saved, creds: current }, duplicate: { ...fixture.duplicate, creds: current },
+        }));
+        jest.mocked(fetch).mockResolvedValueOnce(Response.json({ ...renewed, expires_in: 600 }));
+        const resolved = await resolveCredential('saved');
+        const stored = JSON.parse(await readFile(blobPath, 'utf8')) as KeyStore;
+        expect(resolved).toMatchObject({ refresh_token: renewed.refresh_token, expires_at: now + 600 });
+        expect(stored.saved!.creds).toEqual(resolved);
+        expect(stored.duplicate!.creds).toEqual(resolved);
+        expect(stored.basic).toEqual(fixture.basic);
     });
 
     it('accepts a refresh response with the old refresh token omitted', async () => {
@@ -176,6 +252,11 @@ describe('headless client credentials resolution', () => {
         expect(getClientCredentialAlias()).toEqual({ alias: 'machine', instanceUrl: origin, type: 'oauth', isDefault: false });
         const results = await Promise.all(Array.from({ length: 20 }, () => resolveCredential('machine')));
         expect(results.every(cred => cred.type === 'oauth' && cred.refresh_token === '' && cred.token_type === 'Bearer')).toBe(true);
+        for (const cred of [...results, await resolveCredential('machine')]) {
+            expect(Object.getOwnPropertyDescriptor(cred, clientGrant)).toMatchObject({ value: true, enumerable: true });
+            expect(Object.getOwnPropertyDescriptor({ ...cred }, clientGrant)?.value).toBe(true);
+            expect(Object.hasOwn(JSON.parse(JSON.stringify(cred)), clientGrant)).toBe(false);
+        }
         expect(mock).toHaveBeenCalledTimes(1);
         const [url, options] = mock.mock.calls[0]!;
         expect(String(url)).toBe(`${origin}/oauth_token.do`);
@@ -203,6 +284,9 @@ describe('headless client credentials resolution', () => {
         await writeFile(secretPath, 'fixture-two', { mode: 0o600 });
         const second = await resolveCredential('machine') as OAuthCred;
         invalidateClientToken(first);
+        expect(await resolveCredential('machine')).toEqual(second);
+        expect(mock).toHaveBeenCalledTimes(2);
+        invalidateClientToken(JSON.parse(JSON.stringify(second)) as OAuthCred);
         expect(await resolveCredential('machine')).toEqual(second);
         expect(mock).toHaveBeenCalledTimes(2);
         invalidateClientToken(second);

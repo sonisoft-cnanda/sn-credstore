@@ -448,8 +448,10 @@ describe('published sdk-cli compatibility', () => {
         await writeFile(script, `const shim = require('@sonisoft/sn-credstore');
             shim.installKeyChainShim();
             (async () => {
-                // Proved in this process, before anything is deleted.
-                if ((await shim.listAliases()).path !== process.env.SN_CRED_STORE_PATH) throw new Error('sandbox path mismatch');
+                // Verify the sandbox before deleting. Listing validates the
+                // keystore, and this fixture is deliberately corrupt.
+                const config = shim.loadConfig();
+                if (config.store !== 'file' || config.blobPath !== process.env.SN_CRED_STORE_PATH) throw new Error('sandbox path mismatch');
                 if (globalThis[shim.ACTIVE_SYMBOL] !== true) throw new Error('shim not marked active');
                 const auth = require('@servicenow/sdk-cli/dist/auth/index.js');
                 await auth.removeCredentials('all');

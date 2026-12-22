@@ -15,6 +15,7 @@ import { CredentialVault } from './vault/CredentialVault.js';
 import { Creds, KeyStore, parseKeyStore, serializeKeyStore } from './types.js';
 import { assertRemovalDefault, normalizeDefaults } from './vault/merge.js';
 import { clientConfig, refreshStoredOAuth, resolveClientOAuth } from './oauth/providers.js';
+import { StoreCorruptError } from './errors.js';
 import type { CredentialChange } from './vault/transfer.js';
 export type { CredentialChange } from './vault/transfer.js';
 
@@ -101,7 +102,10 @@ function toAliasInfo(store: KeyStore): AliasInfo[] {
 export async function listAliases(config: ResolvedConfig = loadConfig()): Promise<StoreSummary> {
     const store = createStore(config);
     const { blob } = await store.read();
-    const parsed = blob === null ? {} : (parseKeyStore(blob) ?? {});
+    const parsed = blob === null ? {} : parseKeyStore(blob);
+    if (parsed === null) {
+        throw new StoreCorruptError('Credential store is not a valid keystore.', 'Preserve the store and inspect it with sn-credstore doctor.');
+    }
 
     return {
         store: store.id,

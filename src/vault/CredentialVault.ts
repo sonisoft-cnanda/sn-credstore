@@ -2,15 +2,16 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { dirname, basename, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { ICredentialStore } from '../store/ICredentialStore.js';
 import { Creds, KeyStore, OAuthCred, parseKeyStore, serializeKeyStore, isInRefreshWindow } from '../types.js';
 import { blockingProblems, describeProblems, findCredentialProblems, findCredsProblems, isPlausibleExpiresAtSeconds } from '../validate.js';
-import { assertRemovalDefault, mergeKeyStores, normalizeDefaults, RemovalDefaultConflictError } from './merge.js';
+import { assertRemovalDefault, mergeKeyStores, RemovalDefaultConflictError } from './merge.js';
 import { acquireLock } from '../lock/FileLock.js';
 import { assertUnshadowedAlias, lockPathFor } from '../config.js';
 import { logger } from '../logger.js';
-import { CredentialConflictError, CredentialStoreError, StoreCorruptError, StoreUnavailableError } from '../errors.js';
-import { CredentialChange, copyChanges, copyKeyStore, sameCreds } from './transfer.js';
+import { CredentialConflictError, CredentialStoreError, ReadOnlyStoreError, StoreCorruptError, StoreUnavailableError } from '../errors.js';
+import { CredentialChange, copyChanges, copyKeyStore, copyLoginChange, sameCreds } from './transfer.js';
 import { writeFileAtomic, readFileVersioned, deleteFileIfExists } from '../store/atomicFile.js';
 
 interface Operation {
@@ -26,6 +27,7 @@ interface PendingUpdate {
     base: KeyStore | null;
     incoming: KeyStore;
     allowRemovals: boolean;
+    refresh?: boolean;
 }
 
 type Tokens = Pick<OAuthCred, 'access_token' | 'expires_at' | 'token_type'> & Partial<Pick<OAuthCred, 'refresh_token'>>;
@@ -137,7 +139,7 @@ export class CredentialVault {
     /** Recover pending writes and capture the selected credential before sign-in. */
     async readCredentialForLogin(alias: string): Promise<Creds | null> {
         return this.withTransaction(async () => {
-            const { store } = await this.readTransferStore();
+            const { store } = await this.readStore();
             return Object.hasOwn(store, alias) ? store[alias]!.creds : null;
         }, 'login-snapshot');
     }
@@ -164,6 +166,7 @@ export class CredentialVault {
             const now = Math.floor(Date.now() / 1000);
             if (creds.expires_at > now && fingerprint(creds) !== fingerprint(previous)) return creds;
 
+            this.assertRefreshCanPersist(store);
             const renewed = await refresh(creds);
             await this.persistRefresh(store, creds, renewed);
             return renewed;
@@ -179,13 +182,16 @@ export class CredentialVault {
         }, op, false, false);
     }
 
-    private async writeTransferStore(store: KeyStore, version: string | null): Promise<KeyStore> {
+    private async writeVerifiedStore(store: KeyStore, version: string | null, login = false): Promise<KeyStore> {
         await this.store.write(serializeKeyStore(store), version);
         let verified: KeyStore;
         try {
-            verified = (await this.readTransferStore()).store;
+            verified = (await (login ? this.readStore() : this.readTransferStore())).store;
             if (JSON.stringify(verified) !== JSON.stringify(store)) throw new Error('Verification mismatch');
         } catch {
+            if (login) {
+                throw new StoreUnavailableError('Credential login may have committed but could not be verified.', 'Inspect the selected alias before signing in again.');
+            }
             throw new StoreUnavailableError('Credential transfer may have committed but could not be verified.', 'Read a fresh credential snapshot and inspect the intended replacements before retrying.');
         }
         this.lastReadStore = verified;
@@ -202,12 +208,22 @@ export class CredentialVault {
 
     /** Recover updates made during sign-in, then compare, replace and select the alias under one lock. */
     async saveCredentialForLogin(change: CredentialChange): Promise<void> {
-        const requested = copyChanges([change]);
-        assertUnshadowedAlias(requested[0]!.alias);
-        await this.withTransaction(() => this.replaceCredentials(requested, requested[0]!.alias), 'login-commit');
+        const { alias, expected, creds } = copyLoginChange(change);
+        assertUnshadowedAlias(alias);
+        await this.withTransaction(async () => {
+            const { store, version } = await this.readStore();
+            const current = Object.hasOwn(store, alias) ? store[alias]!.creds : null;
+            if (!isDeepStrictEqual(current, expected, { skipPrototype: true })) throw new CredentialConflictError([alias]);
+            assertUnshadowedAlias(alias);
+            for (const entry of Object.values(store)) {
+                if (entry.isDefault) entry.isDefault = false;
+            }
+            store[alias] = { alias, isDefault: true, creds };
+            await this.writeVerifiedStore(store, version, true);
+        }, 'login-commit');
     }
 
-    private async replaceCredentials(requested: readonly CredentialChange[], defaultAlias?: string): Promise<void> {
+    private async replaceCredentials(requested: readonly CredentialChange[]): Promise<void> {
         const { store, version } = await this.readTransferStore();
         if (requested.length === 0) return;
         const conflicts = requested.filter(change => {
@@ -219,11 +235,7 @@ export class CredentialVault {
             const entry = store[change.alias];
             store[change.alias] = { alias: change.alias, isDefault: entry?.isDefault ?? false, creds: change.creds };
         }
-        if (defaultAlias !== undefined) {
-            assertUnshadowedAlias(defaultAlias);
-            normalizeDefaults(store, defaultAlias);
-        }
-        await this.writeTransferStore(store, version);
+        await this.writeVerifiedStore(store, version);
     }
 
     /** Import a validated snapshot in one write; the first import adopts a default. Returns secrets. */
@@ -241,7 +253,7 @@ export class CredentialVault {
                 if (isDefault) assertUnshadowedAlias(alias);
                 store[alias] = { alias, isDefault, creds: incoming[alias]!.creds };
             }
-            const verified = selected.length > 0 ? await this.writeTransferStore(store, version) : store;
+            const verified = selected.length > 0 ? await this.writeVerifiedStore(store, version) : store;
             return { imported: selected.length, skipped, verified };
         }, 'import');
     }
@@ -287,6 +299,7 @@ export class CredentialVault {
             if (!current || current.type !== 'oauth' || candidates.some(entry => entry && entry.creds.type === 'oauth' && fingerprint(entry.creds) !== fingerprint(current))) {
                 throw new StoreUnavailableError('Stored alias changed or became ambiguous before refresh.', 'Resolve the selected alias again.');
             }
+            this.assertRefreshCanPersist(store);
             const tokens = await refresh({ ...current });
             const renewed: OAuthCred = { ...current, ...tokens, refresh_token: tokens?.refresh_token ?? current.refresh_token };
             if (renewed.expires_at <= Math.floor(Date.now() / 1000)) {
@@ -300,22 +313,38 @@ export class CredentialVault {
         }, 'oauth-refresh');
     }
 
+    private assertRefreshCanPersist(store: KeyStore): void {
+        if (!this.store.writable) throw new ReadOnlyStoreError('Cannot refresh credentials in a read-only store.',
+            'Use a writable credential store before refreshing.');
+        const [problem] = blockingProblems(findCredentialProblems(store));
+        if (problem) {
+            throw new StoreCorruptError(`Cannot refresh credentials because alias ${JSON.stringify(problem.alias)} has an invalid ${problem.field} field.`,
+                'Sign in again for the affected alias, then retry.');
+        }
+    }
+
     private async persistRefresh(store: KeyStore, current: OAuthCred, renewed: OAuthCred): Promise<void> {
         const updated: KeyStore = { ...store };
         const original = fingerprint(current);
+        const { access_token, refresh_token, expires_at, token_type } = renewed;
         for (const [alias, entry] of Object.entries(store)) {
             if (entry.creds.type === 'oauth' && fingerprint(entry.creds) === original) {
-                updated[alias] = { ...entry, creds: { ...renewed } };
+                updated[alias] = { ...entry, creds: { ...entry.creds, access_token, refresh_token, expires_at, token_type } };
             }
         }
-        this.operation()!.base = store;
-        await this.setPassword(serializeKeyStore(updated));
-        if (this.operation()!.failure) throw this.operation()!.failure;
+        const operation = this.operation()!;
+        operation.base = store;
+        await this.writeUpdate(serializeKeyStore(updated), true);
+        if (operation.failure) throw operation.failure;
         this.remember(updated);
     }
 
     /** Preserve valid SDK updates in an emergency sidecar if normal persistence fails. Never throws. */
     async setPassword(blob: string): Promise<void> {
+        await this.writeUpdate(blob, false);
+    }
+
+    private async writeUpdate(blob: string, refresh: boolean): Promise<void> {
         const incoming = parseKeyStore(blob);
         const blocking = incoming === null ? [] : blockingProblems(findCredentialProblems(incoming));
         if (incoming === null || blocking.length > 0) {
@@ -326,7 +355,7 @@ export class CredentialVault {
             return;
         }
         try {
-            await this.persist(incoming);
+            await this.persist(incoming, refresh);
         } catch (error: unknown) {
             if (error instanceof RemovalDefaultConflictError) {
                 const operation = this.operation();
@@ -335,7 +364,7 @@ export class CredentialVault {
                 return;
             }
             try {
-                await this.writePendingSidecar(incoming);
+                await this.writePendingSidecar(incoming, refresh);
             } catch {
                 const operation = this.operation();
                 if (operation) operation.failure = new StoreUnavailableError('Credential update and emergency recovery write both failed.', 'Restore writable credential storage before retrying.');
@@ -404,13 +433,13 @@ export class CredentialVault {
     /** Kept for callers predating operation-scoped locking; reads no longer hold leases. */
     async abandonLease(): Promise<void> {}
 
-    private async persist(incoming: KeyStore): Promise<void> {
+    private async persist(incoming: KeyStore, refresh: boolean): Promise<void> {
         const base = this.operation()?.base ?? this.lastReadStore;
         const removal = this.operation()?.removal ?? false;
         const write = async (): Promise<void> => {
             for (let attempt = 0; ; attempt++) {
                 const { store: current, version } = await this.readStore();
-                const { merged, protectedAliases } = mergeKeyStores(base ?? current, incoming, current, { allowRemovals: removal });
+                const { merged, protectedAliases } = mergeKeyStores(base ?? current, incoming, current, { allowRemovals: removal, refresh });
                 if (removal) assertRemovalDefault(merged);
                 if (protectedAliases.length) logger.warn(`preserved ${protectedAliases.length} aliases absent from this update`);
                 try { await this.store.write(serializeKeyStore(merged), version); }
@@ -428,10 +457,11 @@ export class CredentialVault {
         else await this.withTransaction(write);
     }
 
-    private async writePendingSidecar(incoming: KeyStore): Promise<void> {
+    private async writePendingSidecar(incoming: KeyStore, refresh: boolean): Promise<void> {
         const path = `${this.options.blobPath}.pending-${Date.now()}-${randomUUID()}`;
-        const pending: PendingUpdate = { version: 1, incoming, base: this.operation()?.base ?? this.lastReadStore,
-            allowRemovals: this.operation()?.removal ?? false };
+        const operation = this.operation();
+        const pending: PendingUpdate = { version: 1, incoming, base: operation?.base ?? this.lastReadStore,
+            allowRemovals: operation?.removal ?? false, refresh: refresh || undefined };
         await writeFileAtomic(path, JSON.stringify(pending));
         logger.error(`Credential update preserved in ${path}; the next successful read will recover it.`);
     }
@@ -471,7 +501,10 @@ export class CredentialVault {
             if (wrapped && envelope.base !== null && base === null) {
                 throw new StoreCorruptError('Malformed pending credential baseline.', 'Inspect pending updates with the credential clients stopped.');
             }
-            const { merged } = mergeKeyStores(base ?? current, pending, current, { allowRemovals: wrapped && envelope.allowRemovals === true });
+            const { merged } = mergeKeyStores(base ?? current, pending, current, {
+                allowRemovals: wrapped && envelope.allowRemovals === true,
+                refresh: base !== null && wrapped && envelope.refresh === true,
+            });
             await this.store.write(serializeKeyStore(merged), version);
             await deleteFileIfExists(path);
         }

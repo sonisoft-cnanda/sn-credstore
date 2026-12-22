@@ -171,6 +171,14 @@ describe('setPassword — the store-wipe guard', () => {
         expect((after.a.creds as { access_token: string }).access_token).toBe('ROTATED');
     });
 
+    it('does not accept a stale shorter-lived write without a refresh baseline', async () => {
+        const store = new FileStore(blobPath);
+        const current = blobOf(oauth('a', 3600, 'current'));
+        await store.write(current);
+        await makeVault(store).setPassword(blobOf(oauth('a', 600, 'stale')));
+        expect((await store.read()).blob).toBe(current);
+    });
+
     it('allows removals when intent is declared', async () => {
         const store = new FileStore(blobPath);
         await store.write(blobOf(oauth('a', 9999), oauth('b', 9999)));
@@ -314,6 +322,30 @@ describe('operation-scoped refresh', () => {
         expect(creds.access_token).toBe('renewed');
         expect((JSON.parse((await store.read()).blob!) as KeyStore).a!.creds).toEqual(creds);
         expect((await readdir(dir)).some(name => name.endsWith('.lock'))).toBe(false);
+    });
+
+    it.each([false, true])('recovers a shorter-lived rotation only against its baseline (peer replaced token: %s)', async peerReplaced => {
+        const store = new FileStore(blobPath);
+        const current = oauth('a', 900);
+        const unrelated = { ...oauth('b', 3600), isDefault: false };
+        await store.write(blobOf(current, unrelated));
+        const failing: ICredentialStore = {
+            id: 'file', writable: true, isAvailable: async () => true,
+            read: () => store.read(), delete: () => store.delete(), describe: () => 'fixture',
+            write: async () => { throw new Error('fixture write unavailable'); },
+        };
+        const renewed = oauth('a', 600, 'shorter').creds;
+        if (renewed.type !== 'oauth') throw new Error('fixture mismatch');
+        await expect(makeVault(failing).resolveCredential('a', undefined, async () => renewed)).resolves.toEqual(renewed);
+        expect((await readdir(dir)).some(name => name.includes('.pending-'))).toBe(true);
+        const peer = peerReplaced ? oauth('a', 300, 'peer') : current;
+        const peerUnrelated = { ...unrelated, isDefault: true };
+        await store.write(blobOf({ ...peer, isDefault: false }, peerUnrelated));
+        const recovered = JSON.parse((await makeVault(store).getPassword())!) as KeyStore;
+        expect(recovered.a!.creds).toEqual(peerReplaced ? peer.creds : renewed);
+        expect(recovered.a!.isDefault).toBe(false);
+        expect(recovered.b).toEqual(peerUnrelated);
+        expect((await readdir(dir)).some(name => name.includes('.pending-'))).toBe(false);
     });
 
     it('releases immediately when refresh fails', async () => {
