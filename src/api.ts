@@ -9,11 +9,13 @@
  * `listAliases` returns metadata only. Credential transfer explicitly returns
  * secrets; callers must keep snapshots out of logs and persist them securely.
  */
-import { ResolvedConfig, loadConfig } from './config.js';
+import { ResolvedConfig, assertUnshadowedAlias, loadConfig } from './config.js';
 import { createStore } from './store/StoreFactory.js';
 import { CredentialVault } from './vault/CredentialVault.js';
-import { KeyStore, parseKeyStore, serializeKeyStore } from './types.js';
-import { normalizeDefaults } from './vault/merge.js';
+import { Creds, KeyStore, parseKeyStore, serializeKeyStore } from './types.js';
+import { assertRemovalDefault, normalizeDefaults } from './vault/merge.js';
+import { clientConfig, refreshStoredOAuth, resolveClientOAuth } from './oauth/providers.js';
+import { StoreCorruptError } from './errors.js';
 import type { CredentialChange } from './vault/transfer.js';
 export type { CredentialChange } from './vault/transfer.js';
 
@@ -45,6 +47,25 @@ export function vaultFor(config: ResolvedConfig): CredentialVault {
         blobPath: config.blobPath,
         lockTimeoutMs: config.lockTimeoutMs,
     });
+}
+
+/** Resolve fresh credentials for an explicit alias or the native vault default. Contains secrets. */
+export async function resolveCredential(alias?: string): Promise<Creds> {
+    const clientAlias = process.env.SN_CRED_STORE_CLIENT_ALIAS;
+    if (alias !== undefined && alias === clientAlias) return resolveClientOAuth(clientConfig()!);
+    return vaultFor(loadConfig()).resolveCredential(alias, clientAlias, refreshStoredOAuth);
+}
+
+/** Return the native vault's default alias without attempting any OAuth grant. */
+export async function resolveDefaultAlias(config: ResolvedConfig = loadConfig()): Promise<string | undefined> {
+    return vaultFor(config).resolveDefaultAlias(process.env.SN_CRED_STORE_CLIENT_ALIAS);
+}
+
+/** Describe the environment-configured identity without accessing the vault or secret file. */
+export function getClientCredentialAlias(): AliasInfo | undefined {
+    const client = clientConfig();
+    if (client) return { alias: client.alias, instanceUrl: client.origin, type: 'oauth', isDefault: false };
+    return undefined;
 }
 
 function toAliasInfo(store: KeyStore): AliasInfo[] {
@@ -81,7 +102,10 @@ function toAliasInfo(store: KeyStore): AliasInfo[] {
 export async function listAliases(config: ResolvedConfig = loadConfig()): Promise<StoreSummary> {
     const store = createStore(config);
     const { blob } = await store.read();
-    const parsed = blob === null ? {} : (parseKeyStore(blob) ?? {});
+    const parsed = blob === null ? {} : parseKeyStore(blob);
+    if (parsed === null) {
+        throw new StoreCorruptError('Credential store is not a valid keystore.', 'Preserve the store and inspect it with sn-credstore doctor.');
+    }
 
     return {
         store: store.id,
@@ -112,11 +136,13 @@ export async function setDefaultAlias(
     alias: string,
     config: ResolvedConfig = loadConfig(),
 ): Promise<boolean> {
+    assertUnshadowedAlias(alias);
     const vault = vaultFor(config);
     return vault.withTransaction(async () => {
         const blob = await vault.getPassword();
         const store = blob === null ? null : parseKeyStore(blob);
-        if (store === null || store[alias] === undefined) return false;
+        if (store === null || !Object.hasOwn(store, alias)) return false;
+        assertUnshadowedAlias(alias);
         await vault.setPassword(serializeKeyStore(normalizeDefaults(store, alias)));
         return true;
     }, 'set-default');
@@ -137,10 +163,12 @@ export async function deleteAlias(
     return vault.withTransaction(async () => {
         const blob = await vault.getPassword();
         const store = blob === null ? null : parseKeyStore(blob);
-        if (store === null || store[alias] === undefined) return false;
+        if (store === null || !Object.hasOwn(store, alias)) return false;
         const next = { ...store };
         delete next[alias];
-        await vault.setPassword(serializeKeyStore(normalizeDefaults(next)));
+        normalizeDefaults(next);
+        assertRemovalDefault(next);
+        await vault.setPassword(serializeKeyStore(next));
         return true;
     }, 'delete-alias', true);
 }

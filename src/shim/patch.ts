@@ -72,10 +72,11 @@ const CREDENTIAL_STORE_AUTH_HASHES = new Set([
 ]);
 const OAUTH_HASHES = new Set(['1a8a9623bff7cb3ad0bc76b00c7394b1386d3dd31ac00101916df33dd24da39f',
     'ee0c69264c990395f32d1e3206e5c5e0202d8d85207dd8db08d779748caf35bd']);
-/** dist/auth/credential-store/index.js: 4.14.0, then 4.14.2–4.14.4. */
+/** dist/auth/credential-store/index.js: 4.14.0, 4.14.2–4.14.4, and 4.15.0. */
 const REVIEWED_CREDENTIAL_STORE_HASHES = new Set([
     '114fbe76528534e694db94e8a7e20e897648700167c157a4565505ecfc6d63fb',
     'ed0e784f8161739bf8af42986e275b96c9615f300240dd52ed775bfa5db7083e',
+    '18484530887fb67e2b17cf85fccf1f54c0c5c3baafcad483a94abc8b71b9081e',
 ]);
 /** Everything auth/index.js calls on credential-store; the shim replaces all of them. */
 const CREDENTIAL_STORE_FUNCTIONS = ['read', 'write', 'hasStoredData', 'reset'] as const;
@@ -584,7 +585,7 @@ export function installKeyChainShim(overrides: Partial<ResolvedConfig> = {}): Sh
     //    Legal because @servicenow/sdk-cli declares no `exports` map.
     //    Only the keychain module is loaded, in both layouts: that is enough to
     //    run the version gate and arm the 4.14 tripwire. credential-store is NOT
-    //    preloaded — it pulls in @inquirer/prompts and @servicenow/sdk-build-core —
+    //    preloaded — it pulls in Inquirer and @servicenow/sdk-build-core —
     //    and the hook above patches it the moment auth/index.js requires it.
     for (const candidate of findSdkCliCandidates()) {
         try {

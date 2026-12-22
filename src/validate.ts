@@ -76,7 +76,7 @@ export function findCredsProblems(alias: string, creds: Creds): CredentialProble
         if (creds.expires_at !== undefined && !isPlausibleExpiresAtSeconds(creds.expires_at)) {
             blocking(
                 'expires_at',
-                `${JSON.stringify(creds.expires_at)} is not a UNIX seconds timestamp. ` +
+                'Not a UNIX seconds timestamp. ' +
                     `Milliseconds stop the SDK ever refreshing (silent 401s); a past value ` +
                     `makes every agent refresh at once.`,
             );

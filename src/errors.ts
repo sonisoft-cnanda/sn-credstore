@@ -17,7 +17,11 @@ export type CredentialStoreErrorCode =
     | 'PLAINTEXT_NOT_PERMITTED'
     | 'CLOBBER_REFUSED'
     | 'CREDENTIAL_CONFLICT'
-    | 'SHIM_PRECONDITION_FAILED';
+    | 'SHIM_PRECONDITION_FAILED'
+    | 'AUTH_ALIAS_NOT_FOUND'
+    | 'AUTH_INVALID_GRANT'
+    | 'AUTH_CONFIG_INVALID'
+    | 'AUTH_TOKEN_REQUEST_FAILED';
 
 export class CredentialStoreError extends Error {
     readonly code: CredentialStoreErrorCode;

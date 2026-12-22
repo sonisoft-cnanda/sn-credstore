@@ -45,7 +45,7 @@ for version in "$@"; do
     headless=(env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR -u DISPLAY -u WAYLAND_DISPLAY -u NODE_ENV
         NODE_OPTIONS="$keyring_preload" keyctl session -)
     "${headless[@]}" node "$sdk_root/node_modules/@servicenow/sdk/bin/index.js" auth --list >"$stock_out" 2>&1 || true
-    "${headless[@]}" env SN_SDK_HOME="$sdk_root/node_modules/@servicenow/sdk" node ./bin/now-sdk-wrapped.cjs auth --list >"$wrapped_out" 2>&1
+    "${headless[@]}" env SN_SDK_HOME="$sdk_root/node_modules/@servicenow/sdk" node ./bin/now-sdk-wrapped.cjs auth --sdk --list >"$wrapped_out" 2>&1
     stock_has_fixture=false
     wrapped_has_fixture=false
     grep -q "$fixture_alias" "$stock_out" && stock_has_fixture=true

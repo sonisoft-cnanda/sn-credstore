@@ -5,6 +5,9 @@
  * installable standalone for the `now-sdk-x` wrapper without pulling a parser
  * (and its transitive tree) onto a machine that only needs credential storage.
  */
+import { realpath } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import { loadConfig } from '../config.js';
 import { cmdImport } from './commands/import.js';
 import { cmdList } from './commands/list.js';
@@ -20,6 +23,7 @@ USAGE
   sn-credstore <command> [options]
 
 COMMANDS
+  auth --help                         Manage aliases directly without the SDK
   list [--json]                       List stored aliases (secrets masked)
   show <alias> [--reveal]             Show one alias; --reveal prints secrets
   use <alias>                         Set the default alias
@@ -29,6 +33,7 @@ COMMANDS
                                       (refused once a 4.14+ store exists; --allow-stale)
   import --stdin                      Read a keystore JSON from stdin
   backend                             Show the active backend and probe others
+  backend --set file|systemd-creds     Save a backend preference without moving credentials
   migrate --to <backend>              Convert the store between backends
   doctor [--json]                     Diagnose the store, shim and SDK copies
   preload-path                        Print the absolute path of preload.cjs
@@ -56,6 +61,11 @@ export function flagValue(argv: string[], name: string): string | undefined {
     return undefined;
 }
 
+/** SDK-style authentication arguments, without the leading auth command. */
+export function runAuthCli(argv: string[]): Promise<number> {
+    return main(['auth', ...argv]);
+}
+
 export async function main(argv: string[]): Promise<number> {
     const [command, ...rest] = argv;
 
@@ -64,10 +74,11 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
     }
 
-    const config = loadConfig();
-
     try {
+        const config = loadConfig();
         switch (command) {
+            case 'auth':
+                return await (await import('./commands/auth.js')).cmdAuth(rest, config);
             case 'list':
                 return await cmdList(rest, config);
             case 'show':
@@ -85,16 +96,11 @@ export async function main(argv: string[]): Promise<number> {
             case 'migrate':
                 return await cmdMigrate(rest, config);
             case 'preload-path': {
-                // Derived from argv[1] (bin/sn-credstore.js -> package root)
-                // rather than import.meta.url, because this module is compiled
-                // to CommonJS as well and import.meta is a syntax error there.
-                const { resolve, dirname } = await import('node:path');
-                const binPath = process.argv[1];
-                if (binPath === undefined) {
-                    process.stderr.write('sn-credstore: cannot determine the package root\n');
-                    return 1;
-                }
-                process.stdout.write(`${resolve(dirname(binPath), '..', 'preload.cjs')}\n`);
+                // Resolve the package from the real launcher so both a standalone
+                // symlink and a consumer's bundled installation find the preload.
+                const launcher = resolve(process.argv[1] ?? 'package.json');
+                const from = await realpath(launcher).catch(() => launcher);
+                process.stdout.write(`${createRequire(from).resolve('@sonisoft/sn-credstore/preload')}\n`);
                 return 0;
             }
             default:

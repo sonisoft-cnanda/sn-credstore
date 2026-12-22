@@ -19,7 +19,9 @@
  * aliases that `now-sdk auth --delete` legitimately removed. Hence a changeset,
  * not a merge of values.
  */
+import { isDeepStrictEqual } from 'node:util';
 import { KeyStore, StoredCredential, isOAuthCred } from '../types.js';
+import { CredentialStoreError } from '../errors.js';
 
 export interface ChangeSet {
     added: string[];
@@ -88,6 +90,20 @@ export function normalizeDefaults(store: KeyStore, preferred?: string): KeyStore
     return store;
 }
 
+export class RemovalDefaultConflictError extends CredentialStoreError {
+    constructor() {
+        super('AUTH_CONFIG_INVALID', 'Deleting this alias would make the client credentials alias the stored default.',
+            'Delete the conflicting stored alias first, then retry.');
+    }
+}
+
+export function assertRemovalDefault(store: KeyStore): void {
+    const clientAlias = process.env.SN_CRED_STORE_CLIENT_ALIAS;
+    if (clientAlias !== undefined && Object.hasOwn(store, clientAlias) && store[clientAlias]!.isDefault) {
+        throw new RemovalDefaultConflictError();
+    }
+}
+
 export interface MergeResult {
     merged: KeyStore;
     changes: ChangeSet;
@@ -107,7 +123,7 @@ export function mergeKeyStores(
     base: KeyStore,
     incoming: KeyStore,
     current: KeyStore,
-    options: { allowRemovals?: boolean } = {},
+    options: { allowRemovals?: boolean; refresh?: boolean } = {},
 ): MergeResult {
     const allowRemovals = options.allowRemovals ?? false;
     const changes = diffKeyStores(base, incoming);
@@ -126,7 +142,10 @@ export function mergeKeyStores(
         const entry = incoming[alias];
         if (!entry) continue;
         const existing = merged[alias];
-        const winner = existing ? pickNewer(existing, entry) : entry;
+        // A locked refresh may issue a shorter-lived token. Only apply it to
+        // the credential that was exchanged, including when replaying a sidecar.
+        if (options.refresh && (!existing || !isDeepStrictEqual(existing.creds, base[alias]?.creds))) continue;
+        const winner = existing && !options.refresh ? pickNewer(existing, entry) : entry;
         merged[alias] = existing && base[alias]?.isDefault === entry.isDefault
             ? { ...winner, isDefault: existing.isDefault }
             : { ...winner, isDefault: entry.isDefault };

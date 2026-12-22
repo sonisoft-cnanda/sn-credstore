@@ -86,6 +86,21 @@ export function copyChanges(value: readonly CredentialChange[]): CredentialChang
     });
 }
 
+/** Login may replace a legacy credential that cannot be used in a transfer. */
+export function copyLoginChange(value: CredentialChange): CredentialChange {
+    const change = record(value);
+    fields(change, ['alias', 'expected', 'creds']);
+    const alias = aliasOf(change.alias);
+    const creds = copyCreds(change.creds);
+    if (change.expected === null) return { alias, expected: null, creds };
+    const expected = record(change.expected);
+    try {
+        return { alias, expected: structuredClone(expected) as unknown as Creds, creds };
+    } catch {
+        return invalid();
+    }
+}
+
 export function sameCreds(left: Creds, right: Creds): boolean {
     return JSON.stringify(copyCreds(left)) === JSON.stringify(copyCreds(right));
 }

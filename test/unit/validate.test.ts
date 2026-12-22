@@ -142,6 +142,13 @@ describe('findCredentialProblems', () => {
 });
 
 describe('describeProblems', () => {
+    it('does not include raw invalid expiry values', () => {
+        const invalid = 'synthetic-private-value';
+        const problems = findCredentialProblems(store(oauth('dev', { expires_at: invalid as unknown as number })));
+        expect(describeProblems(problems)).toContain('dev.expires_at');
+        expect(describeProblems(problems)).not.toContain(invalid);
+    });
+
     it('names fields without ever printing a value', () => {
         const text = describeProblems(
             findCredentialProblems(store(basic('dev', { password: 12345 }))),

@@ -91,7 +91,9 @@ describe('reviewed SDK refresh boundary', () => {
         if (authHash === AUTH_WITH_CREDENTIAL_STORE) {
             const credentialStorePath = join(fixture.packageRoot, 'dist/auth/credential-store/index.js');
             const credentialStore = evaluate(await readFile(credentialStorePath, 'utf8'), {
-                '@inquirer/prompts': unreachable('@inquirer/prompts'), '../../logger': { logger }, '../keychain': keychain,
+                '@inquirer/prompts': unreachable('@inquirer/prompts'),
+                '@inquirer/confirm': (): never => { throw new Error('@inquirer/confirm reached'); },
+                '../../logger': { logger }, '../keychain': keychain,
                 './crypto': unreachable('crypto'), './file-store': unreachable('file-store'),
                 // 4.14.0 constructs its key provider at load; nothing may call it afterwards.
                 './key-provider': {
@@ -132,6 +134,15 @@ describe('reviewed SDK refresh boundary', () => {
         expect((await getCredentials('selected')).expires_at).toBeGreaterThan(Date.now() / 1000 + 900);
         expect(refreshes).toBe(0);
         expect((await readdir(directory)).some(name => name.endsWith('.lock'))).toBe(false);
+        const broken = credential('legacy', -1);
+        (broken.creds as OAuthCred).expires_at = Date.now();
+        const blocked = JSON.stringify({ selected: credential('selected', -1, true), legacy: broken });
+        await writeFile(blobPath, blocked, { mode: 0o600 });
+        await expect(getCredentials('selected')).rejects.toMatchObject({
+            code: 'STORE_CORRUPT', message: expect.stringContaining('alias "legacy" has an invalid expires_at field'),
+        });
+        expect(refreshes).toBe(0);
+        expect(await readFile(blobPath, 'utf8')).toBe(blocked);
         await seed(-1);
         const before = JSON.parse(await readFile(blobPath, 'utf8')) as KeyStore;
         const result = await getCredentials('selected');
