@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { loadConfig } from '../../../src/config.js';
 import { listAliases } from '../../../src/api.js';
+import { sanitizeProcessError } from '../../../src/redact.js';
 import { KNOWN_GOOD_VERSIONS, storageLayoutFor } from '../../../src/shim/locateSdkCli.js';
 import { assertPatchable, patchKeyChainModule, patchSdkOperationModule, resetVaultForTesting } from '../../../src/shim/patch.js';
 import { FILE_STORE_TRIPWIRES, ensureSdkCliFixture, seedFileStore } from '../../helpers/sdkCliFixture.js';
@@ -21,7 +22,7 @@ const REVIEWED_KEYCHAIN_SHA256 = {
 } as const;
 /** The bootstrap-order tests install these published releases in full, one per storage layout. */
 const KEYCHAIN_LAYOUT_SDK = '4.13.6';
-const NEWEST_SDK = '4.14.4';
+const NEWEST_SDK = '4.15.0';
 
 const dirs: string[] = [];
 const execFileAsync = promisify(execFile);
@@ -296,11 +297,25 @@ describe('published sdk-cli compatibility', () => {
         }
     }, 600_000);
 
-    it(`imports what the published sdk-cli ${NEWEST_SDK} wrote, without modifying it`, async () => {
+    it(`imports and renews a regular OAuth grant written by sdk-cli ${NEWEST_SDK} in fresh headless processes`, async () => {
         const { dir, consumerDir } = await consumerFor(NEWEST_SDK);
         const blobPath = join(dir, 'import.credentials.json');
         const sdkCredentialsDir = join(dir, 'import.now-sdk');
         const env = sandboxEnv(blobPath, sdkCredentialsDir, await writeKeyringGuard(dir));
+        for (const key of ['DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'KDE_FULL_SESSION', 'SDK_OAUTH_APP_CLIENT_ID',
+            'SN_CRED_STORE_CLIENT_ALIAS', 'SN_CRED_STORE_INSTANCE_URL', 'SN_CRED_STORE_CLIENT_ID',
+            'SN_CRED_STORE_CLIENT_SECRET', 'SN_CRED_STORE_CLIENT_SECRET_FILE']) delete env[key];
+        const runFixture = async (name: string, args: string[], processEnv = env) => {
+            try {
+                return await execFileAsync(process.execPath, args, { cwd: consumerDir, env: processEnv, timeout: 30_000 });
+            } catch (error) {
+                const safe = sanitizeProcessError(error);
+                throw new Error(`OAuth import fixture ${name} failed (exit=${safe.code}, signal=${safe.signal})`);
+            }
+        };
+        const cli = join(process.cwd(), 'bin', 'sn-credstore.js');
+        const listed = await runFixture('list', [cli, 'auth', '--list', '--json']);
+        expect(JSON.parse(listed.stdout).path).toBe(blobPath);
         // The guard trips: opening any keyring entry fails the process, even when the error is swallowed.
         const probe = join(consumerDir, 'keyring-guard-probe.cjs');
         await writeFile(probe, `try { new (require('@napi-rs/keyring').Entry)('ServiceNow', 'now-sdk'); } catch {}`);
@@ -311,28 +326,107 @@ describe('published sdk-cli compatibility', () => {
         const writer = join(consumerDir, 'write-now-sdk-store.cjs');
         await writeFile(writer, `(async () => {
             const auth = require('@servicenow/sdk-cli/dist/auth/index.js');
-            const fabricated = {type:'basic',instanceUrl:'https://fixture.invalid',username:'fixture',password:'fabricated'};
-            await auth.storeCredentials('first', fabricated, true);
-            await auth.storeCredentials('second', {...fabricated, instanceUrl:'https://second.invalid'}, false);
+            const oauth = {type:'oauth',instanceUrl:'https://fixture.invalid',token_type:'Bearer',
+                access_token:'fabricated-access-initial', refresh_token:'fabricated-refresh-initial',
+                expires_at:Math.floor(Date.now() / 1000) + 3600};
+            await auth.storeCredentials('first', oauth, true);
+            await auth.storeCredentials('second', {type:'basic',instanceUrl:'https://second.invalid',
+                username:'fixture',password:'fabricated'}, false);
             process.stdout.write('written');
-        })().catch((error) => { console.error(error.message); process.exitCode = 1; });`);
-        const written = await execFileAsync(process.execPath, [writer], { cwd: consumerDir, env, timeout: 60_000 });
+        })().catch(() => { console.error('SDK fixture write failed'); process.exitCode = 1; });`);
+        const written = await runFixture('SDK write', [writer]);
         expect(written.stdout).toContain('written');
         const encrypted = join(sdkCredentialsDir, 'credentials.enc');
         const before = await readFile(encrypted);
 
-        const cli = join(process.cwd(), 'bin', 'sn-credstore.js');
         // 2. The keyring blob is no longer the SDK's copy once credentials.enc exists.
         await expect(execFileAsync(process.execPath, [cli, 'import', '--from', 'keyring'], { env, timeout: 30_000 }))
             .rejects.toMatchObject({ code: 2 });
         // 3. --from now-sdk imports both aliases with the default intact.
-        const imported = await execFileAsync(process.execPath, [cli, 'import', '--from', 'now-sdk'], { env, timeout: 30_000 });
+        const imported = await runFixture('import', [cli, 'import', '--from', 'now-sdk']);
         expect(`${imported.stdout}\n${imported.stderr}`).not.toMatch(/fabricated/);
         const config = { ...loadConfig(), store: 'file' as const, disabled: false, blobPath };
         const { path, aliases } = await listAliases(config);
         expect(path).toBe(blobPath);
-        expect(aliases.map((a) => [a.alias, a.isDefault])).toEqual([['first', true], ['second', false]]);
-        // 4. The SDK's copy is byte-for-byte untouched, and the cleanup advice says
+        expect(aliases.map((a) => [a.alias, a.isDefault, a.type])).toEqual([['first', true, 'oauth'], ['second', false, 'basic']]);
+        const originalSecond = JSON.parse(await readFile(blobPath, 'utf8')).second;
+
+        // 4. Run the packed native resolver with only the imported store. The test
+        // intercepts the HTTPS exchange so no child can reach an actual instance.
+        const resolver = join(consumerDir, 'resolve-imported-grant.mjs');
+        const requests = join(dir, 'import.refresh-requests');
+        await writeFile(resolver, `
+            import { appendFile } from 'node:fs/promises';
+            import { listAliases, resolveCredential } from '@sonisoft/sn-credstore';
+
+            const [phase, advance, requests, alias] = process.argv.slice(2);
+            const systemNow = Date.now;
+            Date.now = () => systemNow() + Number(advance) * 1000;
+            if ((await listAliases()).path !== process.env.SN_CRED_STORE_PATH) throw new Error('Sandbox mismatch');
+            const expectedRefresh = phase === 'rotate' ? 'fabricated-refresh-initial' : 'fabricated-refresh-rotated';
+            globalThis.fetch = async (url, options) => {
+                if (!['rotate', 'omit', 'reject'].includes(phase)) throw new Error('Unexpected refresh attempt');
+                const form = options?.body;
+                if (String(url) !== 'https://fixture.invalid/oauth_token.do' || options.method !== 'POST' ||
+                    form.size !== 3 || form.get('grant_type') !== 'refresh_token' ||
+                    form.get('client_id') !== '543e5655f77746a28228c6009a599dfb' ||
+                    form.get('refresh_token') !== expectedRefresh) throw new Error('Unexpected refresh request');
+                await appendFile(requests, phase + '\\n');
+                if (phase === 'reject') {
+                    return Response.json({ error: 'invalid_grant', error_description: 'fabricated-private-server-detail' }, { status: 400 });
+                }
+                return Response.json({
+                    access_token: phase === 'rotate' ? 'fabricated-access-rotated' : 'fabricated-access-unrotated',
+                    ...(phase === 'rotate' ? { refresh_token: 'fabricated-refresh-rotated' } : {}),
+                    token_type: 'Bearer', expires_in: 3600,
+                });
+            };
+
+            try {
+                const cred = await resolveCredential(alias);
+                const access = { fresh: 'initial', rotate: 'rotated', reuse: 'rotated', omit: 'unrotated' }[phase];
+                const refresh = phase === 'fresh' ? 'initial' : 'rotated';
+                if (!access || cred.type !== 'oauth' || cred.access_token !== 'fabricated-access-' + access ||
+                    cred.refresh_token !== 'fabricated-refresh-' + refresh || cred.expires_at <= Date.now() / 1000 + 900) {
+                    throw new Error('Unexpected credential result');
+                }
+            } catch (error) {
+                if (phase !== 'reject' || error.code !== 'AUTH_INVALID_GRANT' || !error.remediation.includes('auth --add') ||
+                    JSON.stringify(error).includes('fabricated-private-server-detail') || error.message.includes('fabricated')) {
+                    console.error('Stored credential resolution failed', error.code ?? '');
+                    process.exit(1);
+                }
+            }
+            process.stdout.write('verified');
+        `);
+        const resolveGrant = async (phase: string, advance = 0, alias?: string): Promise<void> => {
+            const args = [resolver, phase, String(advance), requests, ...(alias === undefined ? [] : [alias])];
+            const output = await runFixture(phase, args, {
+                ...env, SN_SDK_CREDENTIALS_DIR: join(dir, 'absent-sdk-store'), SN_SDK_ENCRYPTION_KEY: undefined,
+            });
+            expect(output.stdout === 'verified').toBe(true);
+            expect(/fabricated|OS keyring reached/i.test(output.stderr)).toBe(false);
+        };
+        await resolveGrant('fresh');
+        await expect(access(requests)).rejects.toMatchObject({ code: 'ENOENT' });
+        await Promise.all(Array.from({ length: 20 }, (_, index) => resolveGrant('rotate', 3601, index % 2 ? 'first' : undefined)));
+        await resolveGrant('reuse', 3601);
+        expect(await readFile(requests, 'utf8')).toBe('rotate\n');
+        await resolveGrant('omit', 7202);
+        const saved = await readFile(blobPath, 'utf8');
+        const savedStore = JSON.parse(saved);
+        expect(savedStore.first.creds.refresh_token === 'fabricated-refresh-rotated').toBe(true);
+        expect(savedStore.first.creds.access_token === 'fabricated-access-unrotated').toBe(true);
+        expect(Object.keys(savedStore).sort()).toEqual(['first', 'second']);
+        expect(savedStore.first.isDefault).toBe(true);
+        expect(JSON.stringify(savedStore.second) === JSON.stringify(originalSecond)).toBe(true);
+        expect((await readdir(dir)).some((name) => name.endsWith('.lock') || name.includes('.tmp.') || name.includes('.pending-'))).toBe(false);
+        expect(await readdir(blobPath + '.lock.queue')).toEqual([]);
+        await resolveGrant('reject', 10803);
+        expect(await readFile(requests, 'utf8')).toBe('rotate\nomit\nreject\n');
+        expect((await readFile(blobPath, 'utf8')) === saved).toBe(true);
+
+        // 5. The SDK's copy is byte-for-byte untouched, and the cleanup advice says
         //    what `now-sdk auth --delete all` takes with it.
         expect(await readFile(encrypted)).toEqual(before);
         expect(imported.stdout).toContain('that deletes this store instead');
@@ -507,7 +601,9 @@ async function verifyCredentialStoreLayout(packageRoot: string, keyringPath: str
     // credential-store's published source, with its storage internals unreachable.
     const source = await readFile(credentialStorePath, 'utf8');
     const dependencies = {
-        '@inquirer/prompts': unreachable('@inquirer/prompts'), '../../logger': { logger: {} }, '../keychain': mod,
+        '@inquirer/prompts': unreachable('@inquirer/prompts'),
+        '@inquirer/confirm': (): never => { throw new Error('@inquirer/confirm reached'); },
+        '../../logger': { logger: {} }, '../keychain': mod,
         './crypto': unreachable('crypto'), './file-store': unreachable('file-store'),
         // 4.14.0 constructs its key provider at load; nothing may call it afterwards.
         './key-provider': {

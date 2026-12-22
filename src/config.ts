@@ -26,6 +26,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { logger } from './logger.js';
+import { CredentialStoreError } from './errors.js';
 
 export type StoreId = 'file' | 'systemd-creds' | 'keyring';
 export type StoreSelection = StoreId | 'auto';
@@ -46,6 +47,16 @@ export interface ResolvedConfig {
 
 /** Integrity-bound systemd credential name. Changing it invalidates every existing blob. */
 export const SYSTEMD_CRED_NAME = 'sn-credstore-v1';
+
+/** Allow a full OAuth token request and time for vault persistence before contenders time out. */
+export const DEFAULT_LOCK_TIMEOUT_MS = 40_000;
+
+export function assertUnshadowedAlias(alias: string, clientAlias = process.env.SN_CRED_STORE_CLIENT_ALIAS): void {
+    if (alias === clientAlias) {
+        throw new CredentialStoreError('AUTH_CONFIG_INVALID', 'The stored alias conflicts with the client credentials alias.',
+            'Use distinct names for the stored and client credentials aliases.');
+    }
+}
 
 function xdgStateHome(): string {
     return process.env.XDG_STATE_HOME?.trim() || join(homedir(), '.local', 'state');
@@ -124,7 +135,7 @@ export function loadConfig(): ResolvedConfig {
     const lockTimeoutMs =
         Number.isFinite(lockTimeoutRaw) && lockTimeoutRaw > 0
             ? lockTimeoutRaw
-            : ((file.lockTimeoutMs as number | undefined) ?? 20_000);
+            : ((file.lockTimeoutMs as number | undefined) ?? DEFAULT_LOCK_TIMEOUT_MS);
 
     return {
         store,

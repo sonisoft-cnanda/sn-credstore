@@ -20,6 +20,7 @@
  * not a merge of values.
  */
 import { KeyStore, StoredCredential, isOAuthCred } from '../types.js';
+import { CredentialStoreError } from '../errors.js';
 
 export interface ChangeSet {
     added: string[];
@@ -86,6 +87,20 @@ export function normalizeDefaults(store: KeyStore, preferred?: string): KeyStore
         if (entry) entry.isDefault = k === winner;
     }
     return store;
+}
+
+export class RemovalDefaultConflictError extends CredentialStoreError {
+    constructor() {
+        super('AUTH_CONFIG_INVALID', 'Deleting this alias would make the client credentials alias the stored default.',
+            'Delete the conflicting stored alias first, then retry.');
+    }
+}
+
+export function assertRemovalDefault(store: KeyStore): void {
+    const clientAlias = process.env.SN_CRED_STORE_CLIENT_ALIAS;
+    if (clientAlias !== undefined && Object.hasOwn(store, clientAlias) && store[clientAlias]!.isDefault) {
+        throw new RemovalDefaultConflictError();
+    }
 }
 
 export interface MergeResult {

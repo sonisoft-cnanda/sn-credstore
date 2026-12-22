@@ -4,7 +4,7 @@ Headless-safe credential storage for the ServiceNow SDK.
 
 Supported exact `@servicenow/sdk-cli` versions are `4.9.0`, `4.9.2`,
 `4.10.1`, `4.11.0`, `4.11.2`, `4.12.0`, `4.12.1`, `4.12.2`, `4.13.0`, `4.13.3`,
-`4.13.6`, `4.14.0`, `4.14.2`, `4.14.3`, and `4.14.4`. The shim intentionally
+`4.13.6`, `4.14.0`, `4.14.2`, `4.14.3`, `4.14.4`, and `4.15.0`. The shim intentionally
 fails closed for unreviewed versions; `KNOWN_GOOD_VERSIONS` in
 `src/shim/locateSdkCli.ts` is the audited source of truth.
 
@@ -50,13 +50,13 @@ Default Credential has not been set
 
 Patches `KeyChain.prototype` inside `@servicenow/sdk-cli` so credential reads and
 writes go to a store that works without a desktop session. It also wraps the
-reviewed SDK OAuth refresh boundary and credential mutations. The SDK still
+reviewed SDK OAuth refresh boundary and credential mutations. For SDK commands the SDK still
 selects aliases and negotiates OAuth; the store serializes refresh through durable
 persistence. Read failures propagate with their actual cause instead of becoming
 "no credentials".
 
-It is **opt-in everywhere**. Installing this package changes nothing until you
-ask for it.
+Nex and the MCP server use the native credential store by default. To use this
+store with the standalone SDK, run `now-sdk-x` or load the shim explicitly.
 
 ---
 
@@ -109,8 +109,8 @@ credentials:
 If `import --from now-sdk` cannot read the file, do not delete or move it either.
 Check that `SN_SDK_CREDENTIALS_DIR` and `SN_SDK_KEY_SOURCE` match what now-sdk uses.
 To carry on without it, add the aliases to sn-credstore directly with
-`now-sdk-x auth --add <instance>`: through the shim, now-sdk saves only to
-sn-credstore and opens neither its own file nor its keyring key. Two checks first:
+`now-sdk-x auth --add <instance>`: native auth writes directly to the
+selected sn-credstore backend without opening the SDK file or keyring key. Two checks first:
 
 - `SN_CRED_STORE_DISABLE` must be unset in that shell. With it set, `now-sdk-x`
   runs plain now-sdk, which saves to its own store. `sn-credstore doctor` reports
@@ -133,13 +133,99 @@ output is the proof of both the bug and the fix.
 
 ## Using it
 
-### With `now-sdk`
+### Managing aliases without an SDK installation
 
-Use the `now-sdk-x` wrapper, which runs the real SDK in-process with the shim
-installed:
+`now-sdk-x auth` and `sn-credstore auth` handle add, list, use and delete
+directly. You can install sn-credstore by itself. A separate SDK upgrade
+cannot block these operations. Both commands use the configured backend.
 
 ```bash
+now-sdk-x auth --add dev12345 --alias dev --type oauth
+now-sdk-x auth --add https://example.service-now.com --alias qa --type basic
 now-sdk-x auth --list
+now-sdk-x auth --use dev
+now-sdk-x auth --delete qa
+```
+
+OAuth prints a browser link. Open it in a browser, such as on your workstation
+when signing in over SSH. Sign in and paste the displayed code at the terminal's
+hidden prompt. The default is the built-in SDK OAuth application. If your
+instance requires a custom public OAuth application, set `SDK_OAUTH_APP_CLIENT_ID`
+in the sign-in and refresh environments.
+Basic login prompts for a username and password and, if requested, a TOTP
+code. For unattended Basic login supply `--username USER --password-stdin`
+and pipe the password on stdin. MFA requires a terminal.
+
+Like the SDK, a successful add replaces an existing alias and selects it as
+the default. Use a unique name to keep both. If another process changes the
+same credentials during login, sign in again after checking the alias.
+**`--delete all` removes every alias in the selected store.**
+
+### Use a stored OAuth sign-in headlessly
+
+Create a stored alias with `now-sdk-x auth --add <instance> --alias dev --type oauth`,
+or sign in with the stock SDK and [import its stored credentials](#migrate-your-existing-credentials).
+Both use the regular SDK OAuth grant. The initial sign-in requires a browser and
+terminal. An import uses a sign-in you already completed.
+
+Nex and the MCP server use sn-credstore by default. Leave
+`SN_CRED_STORE_DISABLE` unset and give the headless process write access to the
+same backend, vault path, and containing directory used during sign-in or import.
+In Nex, select the alias with `--auth dev` or use the stored default. For MCP,
+set `SN_AUTH_ALIAS=dev` or pass `dev` as the tool call's `instance` argument.
+
+The process can refresh expired or nearly expired access tokens and persist
+rotated refresh tokens without a browser, a client secret, or any
+`SN_CRED_STORE_CLIENT_*` settings. Sign in again if the refresh token itself
+expires or is revoked.
+
+### Optional machine OAuth with client credentials
+
+Use this grant for a ServiceNow service identity that can acquire tokens from its
+own OAuth application. Configure the agent process with these variables and select
+the machine alias explicitly when connecting.
+
+| Variable | Value |
+|---|---|
+| `SN_CRED_STORE_CLIENT_ALIAS` | A dedicated alias, such as `automation` |
+| `SN_CRED_STORE_INSTANCE_URL` | The HTTPS instance origin, such as `https://example.service-now.com` |
+| `SN_CRED_STORE_CLIENT_ID` | The ServiceNow OAuth application client ID |
+| `SN_CRED_STORE_CLIENT_SECRET` | The OAuth application secret, injected into the process environment by a secret manager such as Infisical |
+| `SN_CRED_STORE_CLIENT_SECRET_FILE` | An absolute path to a file containing the secret, such as the path supplied by systemd `LoadCredential=` |
+
+Supply exactly one secret source. The client secret and access token stay out of
+the vault. Each process caches the access token in memory and acquires a fresh
+one before expiry. Select the environment alias explicitly. Choose a distinct
+name when adding a stored alias or selecting a stored default. Imports that
+would assign a conflicting default fail before writing. The grant uses the
+configured origin directly and refuses redirects from the token endpoint.
+
+### Native library entry points
+
+`resolveCredential(alias?)` returns a Basic or OAuth credential from the vault
+and renews stored OAuth tokens under the vault lock. An omitted alias selects the
+stored default. An explicit environment alias uses the headless grant. Keep the
+returned credentials out of logs. `resolveDefaultAlias()` returns the selected
+stored name, `listAliases()` returns stored metadata, and
+`getClientCredentialAlias()` returns the headless alias metadata without opening
+the vault. Long-running API clients can call `invalidateClientToken(credential)`
+after an HTTP `401` to evict that machine token from the process cache.
+
+Consumers can reuse the native CLI with `runAuthCli(['--list', '--json'])` or
+`runCredstoreCli(['backend'])`. Both functions resolve to a command exit code.
+
+### With `now-sdk`
+
+Install `@servicenow/sdk` separately for SDK commands. Use
+`now-sdk-x auth --sdk --add dev12345` to run the vendor login flow with
+sn-credstore storage. `now-sdk-x auth --print` also uses the SDK and prints
+sensitive material. For SDK commands the wrapper continues to enforce the
+reviewed version list. Bare `now-sdk auth` uses the vendor store, as does
+`now-sdk-x` with `SN_CRED_STORE_DISABLE=1`. The direct `sn-credstore auth`
+command always uses sn-credstore.
+
+```bash
+now-sdk-x auth --sdk --list
 now-sdk-x app install --auth dev206299
 ```
 
@@ -150,25 +236,23 @@ put a `now-sdk` shim earlier on your `PATH`.
 
 ### With `nex` (`@sonisoft/now-sdk-ext-cli`)
 
-Pass `--cred-store`:
+Nex uses the bundled store by default. Select an alias with `--auth`, or omit
+it to use the stored default.
 
 ```bash
-nex aggregate count --table incident --auth dev206299 --cred-store
+nex aggregate count --table incident --auth dev206299
 ```
 
-Or set it for the whole session:
-
-```bash
-export SN_CRED_STORE_ENABLE=1
-```
-
-Without the flag, `nex` uses the stock SDK keyring exactly as it always has.
+Set `SN_CRED_STORE_DISABLE=1` to use SDK credentials for instance connections.
+`nex auth` continues to manage the bundled store. Nex accepts `--cred-store`
+for compatibility with earlier releases.
 
 ### With the MCP server (`@sonisoft/now-sdk-ext-mcp`)
 
-Set `SN_CRED_STORE_ENABLE=1` in the server's `env` block. This is usually the
-one you want: an MCP server is always launched as a non-interactive child
-process.
+The MCP server uses the bundled store by default. Set `SN_AUTH_ALIAS` in the
+server's `env` block or select a stored alias with the tool's `instance`
+argument. Set `SN_CRED_STORE_DISABLE=1` in the server environment to use SDK
+credentials.
 
 ```json
 {
@@ -177,8 +261,7 @@ process.
       "command": "npx",
       "args": ["-y", "@sonisoft/now-sdk-ext-mcp"],
       "env": {
-        "SN_AUTH_ALIAS": "dev206299",
-        "SN_CRED_STORE_ENABLE": "1"
+        "SN_AUTH_ALIAS": "dev206299"
       }
     }
   }
@@ -220,6 +303,7 @@ sn-credstore import --from now-sdk [--dry-run]  Import from now-sdk 4.14+ (crede
 sn-credstore import --from keyring [--dry-run]  Import from the OS keyring (now-sdk up to 4.13)
 sn-credstore import --stdin                 Read a keystore JSON from stdin
 sn-credstore backend                        Show the active backend, probe others
+sn-credstore backend --set file|systemd-creds Save a backend preference
 sn-credstore migrate --to <backend>         Convert between backends
 sn-credstore doctor [--json]                Diagnose store, shim and SDK copies
 sn-credstore preload-path                   Print the absolute path of preload.cjs
@@ -239,13 +323,18 @@ default.
 | `SN_CRED_STORE` | `auto` → `systemd-creds` | Backend: `systemd-creds`, `file`, `auto` |
 | `SN_CRED_STORE_PATH` | `$XDG_STATE_HOME/sn-credstore/credentials.json` | Blob location |
 | `SN_CRED_STORE_KEY` | `host` | systemd-creds key: `host`, `tpm2`, `host+tpm2` |
-| `SN_CRED_STORE_ENABLE` | _(unset)_ | Opt in from `nex` / the MCP server |
-| `SN_CRED_STORE_DISABLE` | _(unset)_ | Hard off switch; wins over everything |
+| `SN_CRED_STORE_ENABLE` | _(unset)_ | Compatibility setting from releases that required opt-in. Current Nex and MCP use the bundled store by default. |
+| `SN_CRED_STORE_DISABLE` | _(unset)_ | Set to `1` to use SDK credentials for Nex and MCP instance connections or to disable the SDK shim. |
 | `SN_CRED_STORE_ALLOW_PLAINTEXT` | _(unset)_ | Let `auto` fall back to the unencrypted file backend when `systemd-creds` is unusable |
-| `SN_CRED_STORE_LOCK_TIMEOUT_MS` | `20000` | Write-lock timeout |
+| `SN_CRED_STORE_LOCK_TIMEOUT_MS` | `40000` | Write-lock timeout in milliseconds |
 | `SN_CRED_STORE_DEBUG` | _(unset)_ | Verbose diagnostics on stderr |
 
 ### Backends
+
+Use `sn-credstore backend --set file` or `sn-credstore backend --set systemd-creds`
+to save a backend preference. The command refuses an `SN_CRED_STORE` environment
+override or a change that needs to move existing credentials. Use
+`sn-credstore migrate --to <backend>` to convert an existing store.
 
 **`systemd-creds` (default).** Encrypts with `systemd-creds --user`, pinned to
 `--with-key=host`. **Requires systemd >= 256** — both `--user` and the
@@ -353,9 +442,10 @@ sn-credstore doctor          # or: nex auth doctor
 SN_CRED_STORE_DEBUG=1 <cmd>  # verbose, on stderr
 ```
 
-**"No credentials found" but `sn-credstore list` shows the alias.** The shim is
-not active for that process. Check `NOW_SDK_KEYCHAIN_PATCHED=1`, and that you
-passed `--cred-store` / set `SN_CRED_STORE_ENABLE=1`.
+**"No credentials found" but `sn-credstore list` shows the alias.** Check that
+the process uses the same backend and vault path and that
+`SN_CRED_STORE_DISABLE` is unset. For standalone SDK commands, use `now-sdk-x`
+or check that your explicit preload sets `NOW_SDK_KEYCHAIN_PATCHED=1`.
 
 **"encrypted credential storage is unavailable".** Either systemd is older
 than 256 (`systemd-creds --user` does not exist there — Ubuntu 24.04 / WSL
@@ -378,8 +468,8 @@ without the shim still reads and writes its own store (the OS keyring up to 4.13
   `npx @servicenow/sdk` still uses the SDK's own store.
 - **Blobs are host-bound** under `systemd-creds`. Not portable, by design.
 - **Refresh-token rotation** under true concurrency is mitigated, not eliminated.
-- **No headless interactive login.** ServiceNow has no device-code grant.
-  Provision with `import --stdin`, `--password-stdin`, or the `SN_SDK_*` env vars.
+- **Interactive OAuth sign-in needs a browser and terminal.** A saved OAuth
+  alias can be imported or reused in a headless process and refreshes on use.
 
 ---
 
@@ -411,10 +501,10 @@ MIT
 
 ## OAuth refresh verification
 
-Use `now-sdk-x` and `nex --cred-store` with the same backend/path. Plain
-`now-sdk` normally reads its own store; it does not synchronize token rotation
-into this store. An expired access token normally refreshes on use. A revoked or
-expired refresh token needs a new login.
+Use `now-sdk-x`, Nex, or the MCP server with the same backend and vault path.
+Plain `now-sdk` uses its own store and persists rotations there. An expired
+access token normally refreshes on use. A revoked or expired refresh token
+needs a new login.
 
 Refresh contenders return `LOCK_TIMEOUT` when another operation still owns the
 lock. Normal reads and auth listing do not wait on unrelated token expiry. A

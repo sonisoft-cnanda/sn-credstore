@@ -126,6 +126,11 @@ from the keyring blob to `~/.now-sdk/credentials.enc`, with the encryption key i
 a method-presence check would have passed it, and `deletePassword` had started deleting the
 encryption key. 4.14.2 was `seams-changed` again (`credential-store/key-provider.js`: key stored
 as base64 text, `SN_SDK_KEY_SOURCE=env`); 4.14.3 and 4.14.4 were `identical` to 4.14.2.
+4.15.0 initially returned `seams-changed` against 4.14.4. The credential-store source
+switches its existing interactive decrypt-failure confirmation to `@inquirer/confirm`.
+The storage API, encrypted format, key provider and OAuth refresh source are unchanged.
+The other auth diffs affect the OAuth code-grant prompt, browser fallback and interactive
+MFA. Manual review accepted the new credential-store source hash.
 
 ### Engineer steps
 

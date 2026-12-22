@@ -53,7 +53,7 @@ afterAll(async () => {
 describe('assertPatchable version gate', () => {
     it('contains exactly the reviewed versions', () => {
         expect([...KNOWN_GOOD_VERSIONS]).toEqual(['4.9.0', '4.9.2', '4.10.1', '4.11.0', '4.11.2', '4.12.0', '4.12.1', '4.12.2', '4.13.0', '4.13.3',
-            '4.13.6', '4.14.0', '4.14.2', '4.14.3', '4.14.4']);
+            '4.13.6', '4.14.0', '4.14.2', '4.14.3', '4.14.4', '4.15.0']);
     });
 
     it.each([...KNOWN_GOOD_VERSIONS])('accepts verified version %s', async (version) => {

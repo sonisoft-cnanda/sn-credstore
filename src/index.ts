@@ -62,6 +62,9 @@ export { loadConfig, configDir, stateDir, lockPathFor, SYSTEMD_CRED_NAME } from 
  */
 export {
     listAliases,
+    resolveCredential,
+    resolveDefaultAlias,
+    getClientCredentialAlias,
     setDefaultAlias,
     deleteAlias,
     deleteAllAliases,
@@ -70,6 +73,8 @@ export {
     applyCredentialChanges,
 } from './api.js';
 export type { AliasInfo, StoreSummary, CredentialChange } from './api.js';
+export { invalidateClientToken } from './oauth/providers.js';
+export { main as runCredstoreCli, runAuthCli } from './cli/main.js';
 
 export { redact, maskValue, sanitizeProcessError } from './redact.js';
 export { logger } from './logger.js';

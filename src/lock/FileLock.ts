@@ -3,6 +3,7 @@ import { readFileSync, unlinkSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { LockTimeoutError } from '../errors.js';
+import { DEFAULT_LOCK_TIMEOUT_MS } from '../config.js';
 import { DIR_MODE, ensureDir, writeFileAtomic } from '../store/atomicFile.js';
 import { currentOwner, namedOwnerIsDead, ownerIsDead, ownerName, Owner } from './owner.js';
 
@@ -76,7 +77,7 @@ async function numberAt(ticket: string): Promise<number | null> {
 
 /** Acquire a local-filesystem mutex, retaining the legacy lockfile for older clients. */
 export async function acquireLock(path: string, options: AcquireOptions = {}): Promise<LockHandle> {
-    const timeoutMs = options.timeoutMs ?? 20_000;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
     const deadline = Date.now() + timeoutMs;
     const owner = await currentOwner();
     const nonce = randomUUID();

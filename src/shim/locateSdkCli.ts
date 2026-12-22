@@ -89,7 +89,7 @@ export function keychainPathForCredentialStore(credentialStorePath: string): str
  * bodies wholesale, so an unreviewed version could change semantics under us
  * without any signal. Better to refuse and be told than to silently mispatch.
  *
- * The newest reviewed release is 4.14.4.
+ * The newest reviewed release is 4.15.0.
  *
  * keychain layout: the keychain seam in every listed release up to 4.13.6 is
  * byte-identical (sha256 1de3ae85c2f856931d3528982a5a5419f9788b0053f77239c8a9a0f587d3e129).
@@ -118,12 +118,16 @@ export function keychainPathForCredentialStore(credentialStorePath: string): str
  * review-sdk-version.mjs verdicts, release by release: 4.13.6 is `identical` to
  * 4.13.3 (every dist/auth file byte-identical); 4.14.0 (vs 4.13.6) and 4.14.2 (vs
  * 4.14.0, key-provider.js) are `seams-changed` and were the hand review above;
- * 4.14.3 and 4.14.4 are `identical` to 4.14.2. No release adds a keychain or
- * credential-store caller outside dist/auth.
+ * 4.14.3 and 4.14.4 are `identical` to 4.14.2. 4.15.0 is `seams-changed` against
+ * 4.14.4: credential-store/index.js (18484530…) switches the decrypt-failure
+ * confirmation to @inquirer/confirm. The storage functions, file format, key
+ * provider and OAuth refresh seam are unchanged. CodeGrant changes the prompt
+ * and browser fallback, and UISession changes interactive MFA. No release adds
+ * a keychain or credential-store caller outside dist/auth.
  * The registry never published 4.11.1, 4.13.1, 4.13.2, 4.13.4, 4.13.5 or 4.14.1;
  * 4.9.1 and 4.10.0 remain unlisted because they were not reviewed, not by oversight.
  */
-export const KNOWN_GOOD_VERSIONS = new Set(['4.9.0', '4.9.2', '4.10.1', '4.11.0', '4.11.2', '4.12.0', '4.12.1', '4.12.2', '4.13.0', '4.13.3', '4.13.6', '4.14.0', '4.14.2', '4.14.3', '4.14.4']);
+export const KNOWN_GOOD_VERSIONS = new Set(['4.9.0', '4.9.2', '4.10.1', '4.11.0', '4.11.2', '4.12.0', '4.12.1', '4.12.2', '4.13.0', '4.13.3', '4.13.6', '4.14.0', '4.14.2', '4.14.3', '4.14.4', '4.15.0']);
 
 export interface SdkCliCandidate {
     keychainPath: string;

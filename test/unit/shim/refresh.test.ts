@@ -91,7 +91,9 @@ describe('reviewed SDK refresh boundary', () => {
         if (authHash === AUTH_WITH_CREDENTIAL_STORE) {
             const credentialStorePath = join(fixture.packageRoot, 'dist/auth/credential-store/index.js');
             const credentialStore = evaluate(await readFile(credentialStorePath, 'utf8'), {
-                '@inquirer/prompts': unreachable('@inquirer/prompts'), '../../logger': { logger }, '../keychain': keychain,
+                '@inquirer/prompts': unreachable('@inquirer/prompts'),
+                '@inquirer/confirm': (): never => { throw new Error('@inquirer/confirm reached'); },
+                '../../logger': { logger }, '../keychain': keychain,
                 './crypto': unreachable('crypto'), './file-store': unreachable('file-store'),
                 // 4.14.0 constructs its key provider at load; nothing may call it afterwards.
                 './key-provider': {

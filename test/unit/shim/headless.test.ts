@@ -250,7 +250,7 @@ describe('headless session', () => {
         if (!hasNowSdk) return;
         // Through the shim as the SDK uses it: an empty answer here ("No credentials
         // found") would be the silent fallback, and its next write would wipe the store.
-        const wrapped = await runHeadless(process.execPath, [wrapper, 'auth', '--list'],
+        const wrapped = await runHeadless(process.execPath, [wrapper, 'auth', '--sdk', '--list'],
             headlessEnv({ SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: unreadable }));
         // The shim's read error, so a wrapper that failed to start cannot pass.
         expect(wrapped).toMatch(/could not read/i);
@@ -273,7 +273,7 @@ describe('headless session', () => {
                 const stock = sdkHome === null
                     ? await runHeadless('now-sdk', ['auth', '--list'], env)
                     : await runHeadless(process.execPath, [join(sdkHome, 'bin', 'index.js'), 'auth', '--list'], env);
-                const wrapped = await runHeadless(process.execPath, [wrapper, 'auth', '--list'], env);
+                const wrapped = await runHeadless(process.execPath, [wrapper, 'auth', '--sdk', '--list'], env);
 
                 expect(stock).not.toContain('headlessfixture');
                 expect(wrapped).toContain('headlessfixture');

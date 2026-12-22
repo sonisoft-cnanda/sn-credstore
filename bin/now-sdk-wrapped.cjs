@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `now-sdk-x` — the vendor now-sdk CLI, backed by our credential store.
+ * `now-sdk-x` — native alias management plus the vendor CLI with our store.
  *
  * Runs IN-PROCESS rather than spawning, which matters more than it looks:
  *   - `auth --add` drives inquirer in TTY raw mode, and `--password-stdin`
@@ -22,6 +22,21 @@ const { createRequire } = require('node:module');
 const { execFileSync } = require('node:child_process');
 const { realpathSync, existsSync } = require('node:fs');
 const { dirname, resolve } = require('node:path');
+
+// Dispatch before preload: even looking up an unreviewed SDK can fail the shim.
+if (process.argv[2] === 'auth') {
+    const args = process.argv.slice(3);
+    const sdk = args.indexOf('--sdk');
+    if (sdk !== -1) process.argv.splice(3 + sdk, 1);
+    const print = args.some(arg => arg === '--print' || arg.startsWith('--print='));
+    if (sdk === -1 && !print && !require('../dist/cjs/config.js').loadConfig().disabled) {
+        const { main } = require('../dist/cjs/cli/main.js');
+        main(['auth', ...args]).then(code => { process.exitCode = code; }).catch(() => {
+            fail('could not initialize native authentication');
+        });
+        return;
+    }
+}
 
 require('../preload.cjs');
 
